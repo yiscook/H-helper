@@ -1,0 +1,208 @@
+<Window x:Class="HHelper.UI.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:core="clr-namespace:HHelper.Core"
+        Title="H-Helper" Width="900" SizeToContent="Height"
+        WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="True" WindowStartupLocation="Manual"
+        Closing="Window_Closing">
+  <Border Background="{StaticResource Bg}" CornerRadius="18" BorderBrush="{StaticResource Stroke}" BorderThickness="1" Padding="22,16,14,14">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel x:Name="Panel" Margin="0,0,6,0">
+
+        <!-- 标题栏 -->
+        <Grid MouseLeftButtonDown="TitleBar_MouseLeftButtonDown" Background="Transparent" Height="40" Margin="0,0,0,12">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Image Source="/Assets/h-helper.ico" Width="30" Height="30" RenderOptions.BitmapScalingMode="HighQuality" />
+            <TextBlock Text="H-Helper" Style="{StaticResource Brand}" VerticalAlignment="Center" Margin="10,0,0,0" />
+            <Border Style="{StaticResource Badge}" Background="#1C2740"><TextBlock Style="{StaticResource BadgeText}" x:Name="FirmwareText" Text="BIOS --" /></Border>
+            <Border Style="{StaticResource Badge}"><TextBlock Style="{StaticResource BadgeText}" x:Name="PrivilegeText" Text="标准权限" /></Border>
+            <Border Style="{StaticResource Badge}" x:Name="ManagerBadge" Background="#4A2A1A" Visibility="Collapsed"
+                    ToolTip="荣耀电脑管家的性能服务正在运行。它会在电源事件后重新下发自己的一套电源设置, 覆盖本工具下发的档位。请在任务管理器中结束 HnPerfPowerNexus.exe 与 HnPerformanceCenter.exe, 或与本工具二选一使用。">
+              <TextBlock Style="{StaticResource BadgeText}" x:Name="ManagerText" Foreground="{StaticResource Danger}" Text="管家性能服务运行中" />
+            </Border>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Button Content="收起到托盘" Click="Minimize_Click" Height="28" Padding="12,0" FontSize="12" Margin="0,0,8,0" />
+            <Button Content="退出" Click="Exit_Click" Height="28" Padding="14,0" FontSize="12" />
+          </StackPanel>
+        </Grid>
+
+        <!-- 性能档位 -->
+        <Border Style="{StaticResource Card}">
+          <StackPanel>
+            <Grid Margin="2,0,0,10">
+              <TextBlock Text="性能档位" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center" />
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="自定义…" Click="CustomTier_Click" Height="28" Padding="12,0" FontSize="12" />
+                <Button Content="恢复自动" Click="RestoreAuto_Click" Height="28" Padding="12,0" FontSize="12" Margin="8,0,0,0" ToolTip="切回固件的智能模式并解除独显锁频; 处理器电源设置、电源滑块与档位里的风扇表保持不变, 手动选的风扇档位交还给固件的默认表" />
+              </StackPanel>
+            </Grid>
+            <UniformGrid Columns="4" Margin="0,0,0,6">
+              <ToggleButton Style="{StaticResource Segment}" Content="静音" Tag="Quiet" Click="Tier_Click" Margin="0,0,6,0" ToolTip="固件智能模式 + 最省电的处理器设置。固件没有单独的静音模式, 屏幕提示与均衡档相同" />
+              <ToggleButton Style="{StaticResource Segment}" Content="均衡" Tag="Balanced" Click="Tier_Click" Margin="6,0" ToolTip="固件智能模式, 功耗由固件按负载调度。屏幕提示: 切换至智能模式" />
+              <ToggleButton Style="{StaticResource Segment}" Content="性能" Tag="Performance" Click="Tier_Click" Margin="6,0" ToolTip="固件高能模式, 全核可睿频。屏幕提示: 切换至高能模式" />
+              <ToggleButton Style="{StaticResource Segment}" Content="Turbo" Tag="Turbo" Click="Tier_Click" Margin="6,0,0,0" ToolTip="固件 HUNTER 模式, 整机与显卡的功耗预算最高, 需要接适配器。屏幕提示: HUNTER 模式已开启" />
+            </UniformGrid>
+            <StackPanel Orientation="Horizontal" Margin="2,4,0,2">
+              <TextBlock Text="插拔电源时自动切换" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="0,0,10,0" />
+              <TextBlock Text="接电源" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="0,0,6,0" />
+              <ComboBox x:Name="AcTierBox" Width="92" SelectionChanged="PowerTier_Changed" ToolTip="接回适配器时切换到这个档位" />
+              <TextBlock Text="用电池" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="12,0,6,0" />
+              <ComboBox x:Name="BatteryTierBox" Width="92" SelectionChanged="PowerTier_Changed" ToolTip="改为电池供电时切换到这个档位" />
+            </StackPanel>
+            <TextBlock x:Name="TierSummary" Style="{StaticResource Hint}" Margin="2,2,0,8" />
+            <TextBlock x:Name="CpuLine" Style="{StaticResource Sensor}" Text="CPU   --°C" />
+            <TextBlock x:Name="GpuLine" Style="{StaticResource Sensor}" Text="4060  --" />
+            <TextBlock x:Name="BatteryLine" Style="{StaticResource Sensor}" Text="电池  --" />
+            <TextBlock x:Name="StateLine" Style="{StaticResource Sensor}" Foreground="{StaticResource Muted}" />
+          </StackPanel>
+        </Border>
+
+        <!-- 自定义风扇 -->
+        <Border Style="{StaticResource Card}">
+          <StackPanel>
+            <Grid Margin="2,0,0,10">
+              <TextBlock Text="自定义风扇" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center" />
+              <ToggleButton x:Name="FanAutoButton" Style="{StaticResource SegmentSmall}" HorizontalAlignment="Right" Width="76" Content="自动" Click="FanAuto_Click"
+                            ToolTip="不手动指定风扇表: HUNTER 模式下用档位里的风扇表, 档位没有指定时保持固件当前的表" />
+            </Grid>
+            <UniformGrid x:Name="FanLevelPanel" Columns="5">
+              <ToggleButton Style="{StaticResource SegmentSmall}" Content="1 最静" Tag="Fan:Silent" Click="FanLevel_Click" Margin="0,0,6,0" ToolTip="HUNTER 模式下选用最安静的一张智能风扇曲线表" />
+              <ToggleButton Style="{StaticResource SegmentSmall}" Content="2" Tag="Fan:Quiet" Click="FanLevel_Click" Margin="0,0,6,0" />
+              <ToggleButton Style="{StaticResource SegmentSmall}" Content="3" Tag="Fan:Balanced" Click="FanLevel_Click" Margin="0,0,6,0" />
+              <ToggleButton Style="{StaticResource SegmentSmall}" Content="4" Tag="Fan:Performance" Click="FanLevel_Click" Margin="0,0,6,0" />
+              <ToggleButton Style="{StaticResource SegmentSmall}" Content="5 全速" Tag="Fan:Full" Click="FanLevel_Click" ToolTip="高转速、高性能。与不手动指定时荣耀电脑管家下发的表相同" />
+            </UniformGrid>
+            <Grid Margin="2,3,2,0">
+              <TextBlock Text="低转速、低噪音" FontSize="10.5" Foreground="{StaticResource Muted}" HorizontalAlignment="Left" />
+              <TextBlock Text="高转速、高性能" FontSize="10.5" Foreground="{StaticResource Muted}" HorizontalAlignment="Right" />
+            </Grid>
+            <TextBlock x:Name="FanHint" Style="{StaticResource Hint}" Margin="2,7,0,0" />
+          </StackPanel>
+        </Border>
+
+        <!-- 显卡模式 -->
+        <Border Style="{StaticResource Card}">
+          <StackPanel>
+            <Grid Margin="2,0,0,10">
+              <TextBlock Text="显卡模式" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center" />
+              <TextBlock x:Name="GpuModeText" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{StaticResource Blue}" />
+            </Grid>
+            <UniformGrid Columns="3">
+              <ToggleButton Style="{StaticResource Segment}" Content="集显" Tag="Eco" Click="GpuMode_Click" Margin="0,0,6,0" ToolTip="内屏走核显并弹出独显, 最省电。需要独显时点「混合」, 接入一般只需几秒" />
+              <ToggleButton Style="{StaticResource Segment}" Content="混合 (推荐)" Tag="Hybrid" Click="GpuMode_Click" Margin="6,0" ToolTip="内屏走核显, 独显保持可用: 独显随时可被调用, 桌面合成不占独显" />
+              <ToggleButton Style="{StaticResource Segment}" Content="独显直出" Tag="DgpuDirect" Click="GpuMode_Click" Margin="6,0,0,0" ToolTip="内屏由独显输出, 延迟最低。切换由 NVIDIA 驱动完成, 屏幕会黑 1~2 秒、约需 5~10 秒 (独显不在位时再加约 5 秒); 本机没有可用的驱动设置接口时改为操作 NVIDIA App 的界面" />
+            </UniformGrid>
+            <TextBlock x:Name="GpuHint" Style="{StaticResource Hint}" Margin="2,8,0,0" />
+            <TextBlock x:Name="GpuResult" Style="{StaticResource Hint}" Foreground="{StaticResource Warn}" Margin="2,6,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
+          </StackPanel>
+        </Border>
+
+        <!-- 屏幕 与 4060 控制 -->
+        <Grid Margin="0,0,0,10">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="10" />
+            <ColumnDefinition Width="1.3*" />
+          </Grid.ColumnDefinitions>
+          <Border Style="{StaticResource Card}" Margin="0">
+            <StackPanel>
+              <TextBlock Text="屏幕刷新率" Style="{StaticResource SectionTitle}" />
+              <UniformGrid Columns="3" x:Name="RefreshPanel" />
+              <TextBlock x:Name="PanelText" Style="{StaticResource Hint}" Margin="2,10,0,0" />
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Card}" Margin="0" Grid.Column="2">
+            <StackPanel>
+              <Grid Margin="2,0,0,2">
+                <TextBlock Text="4060 频率上限" Style="{StaticResource SectionTitle}" Margin="0,0,0,6" VerticalAlignment="Center" />
+                <Button Content="恢复默认" Click="ResetGpu_Click" Height="26" Padding="12,0" FontSize="12" HorizontalAlignment="Right" />
+              </Grid>
+              <Grid Margin="2,2,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="70" />
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="92" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="频率上限" VerticalAlignment="Center" Foreground="{StaticResource Muted}" ToolTip="限制 4060 负载时的最高核心频率: 往左拖上限更低, 最右端不限制。空闲频率(210 MHz)不受影响; 要降低空闲功耗只能让内屏改由核显输出或弹出独显" />
+                <StackPanel Grid.Column="1">
+                  <Slider x:Name="ClockSlider" Minimum="0" Maximum="{x:Static core:ClockScale.MaxPosition}" TickFrequency="1" IsSnapToTickEnabled="True" IsDirectionReversed="True"
+                          ValueChanged="ClockSlider_ValueChanged" ToolTip="往左拖降低 4060 的最高频率, 最右端不限制" />
+                  <Grid Margin="6,-4,6,0">
+                    <TextBlock Text="限制更强" FontSize="10.5" Foreground="{StaticResource Muted}" HorizontalAlignment="Left" />
+                    <TextBlock Text="不限制" FontSize="10.5" Foreground="{StaticResource Muted}" HorizontalAlignment="Right" />
+                  </Grid>
+                </StackPanel>
+                <TextBlock Grid.Column="2" x:Name="ClockText" Text="不锁定" VerticalAlignment="Center" HorizontalAlignment="Right" FontFamily="{StaticResource MonoFont}" />
+              </Grid>
+              <Grid Margin="2,2,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="70" />
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="92" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="功耗墙" VerticalAlignment="Center" Foreground="{StaticResource Muted}" ToolTip="本机 4060 的功耗预算由整机电源管理(BIOS/EC 与 Dynamic Boost)动态分配, 驱动不接受客户端设置, 这里只读显示当前生效值" />
+                <Slider Grid.Column="1" x:Name="PowerSlider" Minimum="0" Maximum="115" TickFrequency="5" ValueChanged="PowerSlider_ValueChanged" />
+                <TextBlock Grid.Column="2" x:Name="PowerText" Text="保持默认" VerticalAlignment="Center" HorizontalAlignment="Right" FontFamily="{StaticResource MonoFont}" />
+              </Grid>
+              <TextBlock x:Name="GpuLockText" Style="{StaticResource Hint}" Margin="2,6,0,0" />
+            </StackPanel>
+          </Border>
+        </Grid>
+
+        <!-- 电池与充电 -->
+        <Border Style="{StaticResource Card}">
+          <StackPanel>
+            <Grid Margin="2,0,0,10">
+              <TextBlock Text="充电上限" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center" />
+              <TextBlock x:Name="ChargeText" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{StaticResource Muted}" />
+            </Grid>
+            <Grid>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <ToggleButton Style="{StaticResource SegmentSmall}" Width="120" Content="70%" Tag="70" Click="Charge_Click" Margin="0,0,8,0" />
+                <ToggleButton Style="{StaticResource SegmentSmall}" Width="120" Content="90%" Tag="90" Click="Charge_Click" Margin="0,0,8,0" />
+                <ToggleButton Style="{StaticResource SegmentSmall}" Width="120" Content="100%" Tag="100" Click="Charge_Click" />
+              </StackPanel>
+              <TextBlock x:Name="BatteryDetail" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{StaticResource Muted}" />
+            </Grid>
+          </StackPanel>
+        </Border>
+
+        <!-- 操作记录 -->
+        <Border Style="{StaticResource Card}" Padding="18,8,18,10">
+          <Expander x:Name="LogExpander" IsExpanded="False">
+            <Expander.Header>
+              <TextBlock Text="操作记录" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" />
+            </Expander.Header>
+            <ListBox x:Name="LogList" Height="200" Margin="0,8,0,0">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <StackPanel Orientation="Horizontal" Margin="0,1">
+                    <TextBlock Text="{Binding Time}" Foreground="{StaticResource Muted}" Width="66" FontSize="12" />
+                    <TextBlock Text="{Binding Mark}" Foreground="{Binding MarkBrush}" Width="40" FontWeight="SemiBold" FontSize="12" />
+                    <TextBlock Text="{Binding Text}" TextWrapping="Wrap" MaxWidth="700" FontSize="12" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Expander>
+        </Border>
+
+        <!-- 底部 -->
+        <Grid Margin="4,2,2,0">
+          <StackPanel Orientation="Horizontal">
+            <CheckBox x:Name="AutoStartCheck" Content="开机自启" Checked="AutoStart_Changed" Unchecked="AutoStart_Changed" />
+            <CheckBox x:Name="RestoreTierCheck" Content="启动时恢复上次档位" Margin="18,0,0,0" Checked="RestoreTier_Changed" Unchecked="RestoreTier_Changed" />
+            <CheckBox x:Name="ConfirmGpuCheck" Content="切换显卡前确认" Margin="18,0,0,0" Checked="ConfirmGpu_Changed" Unchecked="ConfirmGpu_Changed" />
+            <CheckBox x:Name="BatteryRefreshCheck" Content="电池供电时降刷新率" Margin="18,0,0,0" Checked="BatteryRefresh_Changed" Unchecked="BatteryRefresh_Changed"
+                      ToolTip="改用电池后把内屏降到可选的最低刷新率, 接回适配器时恢复。目标值可在配置文件的 BatteryRefreshRate 中修改" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="ElevateButton" Content="以管理员身份重启" Click="Elevate_Click" Height="30" Padding="14,0" FontSize="12.5" />
+          </StackPanel>
+        </Grid>
+      </StackPanel>
+    </ScrollViewer>
+  </Border>
+</Window>

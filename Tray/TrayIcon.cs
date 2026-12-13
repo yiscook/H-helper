@@ -52,8 +52,6 @@ public sealed class TrayIcon : IDisposable
         _added = Shell_NotifyIcon(NimAdd, ref data);
     }
 
-    public bool IsAdded => _added;
-
     /// <summary>更新鼠标悬停提示。</summary>
     public void SetTooltip(string text)
     {

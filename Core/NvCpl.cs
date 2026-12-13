@@ -77,13 +77,6 @@ internal static class NvCpl
         }
     }
 
-    /// <summary>读内屏走线的状态。接口不可用时抛出 InvalidOperationException。</summary>
-    public static State ReadState()
-    {
-        using var session = Open();
-        return Read(session.Module);
-    }
-
     /// <summary>驱动的设置接口是否已就绪。独显刚接入的几秒内初始化会失败或读不到状态。</summary>
     public static bool IsReady()
     {

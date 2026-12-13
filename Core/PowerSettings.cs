@@ -217,14 +217,18 @@ public static class PowerSettings
     }
 
     /// <summary>把一项设置的交流与电池值分别写回并应用方案, 用于恢复到先前读到的值。</summary>
-    public static void Restore(SettingDef def, uint ac, uint dc)
+    public static ActionStep Restore(SettingDef def, uint ac, uint dc)
     {
-        var scheme = ActiveScheme();
-        var subgroup = SettingDef.Subgroup;
-        var setting = def.Setting;
-        Check(PowerNative.PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref subgroup, ref setting, ac), $"恢复 {def.Name}(交流)");
-        Check(PowerNative.PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref subgroup, ref setting, dc), $"恢复 {def.Name}(电池)");
-        Check(PowerNative.PowerSetActiveScheme(IntPtr.Zero, ref scheme), "应用电源方案");
+        return ActionGate.Run($"恢复 {def.Name}", $"{def.Key} ← {ac} / {dc} (交流与电池)", () =>
+        {
+            var scheme = ActiveScheme();
+            var subgroup = SettingDef.Subgroup;
+            var setting = def.Setting;
+            Check(PowerNative.PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref subgroup, ref setting, ac), $"恢复 {def.Name}(交流)");
+            Check(PowerNative.PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref subgroup, ref setting, dc), $"恢复 {def.Name}(电池)");
+            Check(PowerNative.PowerSetActiveScheme(IntPtr.Zero, ref scheme), "应用电源方案");
+            return $"{def.Key} = {ac} / {dc}";
+        });
     }
 
     /// <summary>滑块当前所在的位置, 即系统采纳的值; 设置后回读的也是它。</summary>

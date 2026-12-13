@@ -11,6 +11,36 @@ public sealed record DriverCheck(DriverCheckResult Result, LocalDrivers Local);
 /// <summary>驱动更新: 读本机状态、查更新服务器、取包、安装。</summary>
 public sealed class DriverService(Action<OpEvent> raise)
 {
+    /// <summary>这次运行里装过要重启才生效的驱动。</summary>
+    public bool RebootPending { get; private set; }
+
+    /// <summary>
+    /// 把本机状态与检查结果整理成驱动更新页要显示的内容: 每一项的状态、可更新的数量、底部的一句提示。
+    /// 没有检查结果时每一项都是“未检查”。
+    /// </summary>
+    public DriverPage Describe(IReadOnlyList<DriverState> states, DriverCheckResult? result)
+    {
+        var updates = result?.Updates.ToDictionary(update => update.State.Entry.Id) ?? new Dictionary<int, DriverUpdate>();
+        var unreadable = result?.Unreadable.Select(state => state.Entry.Id).ToHashSet() ?? new HashSet<int>();
+        var items = states.Select(state =>
+        {
+            updates.TryGetValue(state.Entry.Id, out var update);
+            var status = update is not null
+                ? state.Entry.Kind == DriverKind.Firmware ? DriverItemStatus.FirmwareUpdate : DriverItemStatus.UpdateAvailable
+                : result is null ? DriverItemStatus.Unchecked
+                : unreadable.Contains(state.Entry.Id) ? DriverItemStatus.Unreadable
+                : DriverItemStatus.UpToDate;
+            return new DriverItem(state, status, update);
+        }).ToList();
+        // 要重启的提示排在前面: 它比没比较的那些项要紧
+        DriverNotice? notice = RebootPending
+            ? new DriverNotice(DriverHintKind.Warning, "有驱动要重启后生效")
+            : result is { Unreadable.Count: > 0 }
+                ? new DriverNotice(DriverHintKind.Info, "未比较(服务器有包): " + string.Join("、", result.Unreadable.Select(state => state.Entry.Label)))
+                : null;
+        return new DriverPage(items, result?.Updates.Count ?? 0, result is not null, notice);
+    }
+
     /// <summary>本机每一项驱动的状态, 不联网。固态硬盘的固件版本只用来显示。</summary>
     public Task<LocalDrivers> ReadLocalAsync() => Task.Run(() =>
     {
@@ -22,7 +52,21 @@ public sealed class DriverService(Action<OpEvent> raise)
     public async Task<DriverCheck> CheckAsync(CancellationToken token = default)
     {
         var local = await ReadLocalAsync().ConfigureAwait(false);
-        return new DriverCheck(await DriverUpdateCheck.RunAsync(local.States, local.Machine, token).ConfigureAwait(false), local);
+        return await CheckAsync(local, token).ConfigureAwait(false);
+    }
+
+    /// <summary>同上, 本机状态已经读过时用这个, 不读第二遍。</summary>
+    public async Task<DriverCheck> CheckAsync(LocalDrivers local, CancellationToken token = default)
+        => new DriverCheck(await DriverUpdateCheck.RunAsync(local.States, local.Machine, token).ConfigureAwait(false), local);
+
+    /// <summary>发给更新服务器的请求, 设备标识换成省略号; 用来看报了哪些项。</summary>
+    public string RequestText(LocalDrivers local)
+    {
+        // 设备标识不写进输出
+        var request = DriverUpdateCheck.BuildRequest(local.States, local.Machine);
+        if (local.Machine.SerialNumber is { } serial)
+            request = request.Replace(serial, "…").Replace(local.Machine.Udid, "…");
+        return request;
     }
 
     /// <summary>取下这一项的包: 下载, 核对大小与 SHA-256, 解出安装程序并验签。演练模式下也照常下载。</summary>
@@ -61,6 +105,7 @@ public sealed class DriverService(Action<OpEvent> raise)
                 return OpResult<DriverInstallOutcome>.With(Outcome.DryRun, $"演练: 没有运行 {label} 的安装程序", null);
             if (outcome is null)
                 return OpResult<DriverInstallOutcome>.With(Outcome.Failed, "没有装上", null);
+            RebootPending |= outcome.RebootRequired;
             var reboot = outcome.RebootRequired ? ", 要重启后生效" : string.Empty;
             return OpResult<DriverInstallOutcome>.With(Outcome.Done,
                 outcome.AlreadyCurrent ? $"{label} 已是这一版本{reboot}" : $"已安装 {label} {update.Offer.Version}{reboot}", outcome);
@@ -71,4 +116,65 @@ public sealed class DriverService(Action<OpEvent> raise)
             return OpResult<DriverInstallOutcome>.With(Outcome.Failed, e.Message, null);
         }
     }
+}
+
+/// <summary>驱动更新页上一项的状态。</summary>
+public enum DriverItemStatus
+{
+    /// <summary>还没有检查过更新。</summary>
+    Unchecked,
+    /// <summary>有新版本的驱动, 可以在这里安装。</summary>
+    UpdateAvailable,
+    /// <summary>有新版本的固件: 安装包怎么安装没有确认过, 只提示。</summary>
+    FirmwareUpdate,
+    /// <summary>服务器有包, 本机读不到这一项的当前版本, 没法比较。</summary>
+    Unreadable,
+    /// <summary>没有新版本。</summary>
+    UpToDate,
+}
+
+/// <summary>驱动更新页底部一句提示的级别。</summary>
+public enum DriverHintKind
+{
+    Info,
+    Warning,
+    Danger,
+}
+
+/// <summary>驱动更新页底部的一句提示。</summary>
+public sealed record DriverNotice(DriverHintKind Kind, string Text);
+
+/// <summary>驱动更新页上的一项。</summary>
+public sealed record DriverItem(DriverState State, DriverItemStatus Status, DriverUpdate? Update = null)
+{
+    /// <summary>版本一栏的前一半: 有更新时是本机的版本 (读不到时是“未安装”), 没有更新时是只用来显示的固件版本, 读不到时是“—”。</summary>
+    public string LocalText => Update is not null
+        ? State.Version.Length > 0 ? State.Version : "未安装"
+        : State.DisplayVersion.Length > 0 ? State.DisplayVersion : "—";
+
+    /// <summary>版本一栏的后一半: 服务器给的新版本, 显示成“本机版本 → 新版本”; 没有更新时为 null。</summary>
+    public string? OfferText => Update?.Offer.Version;
+
+    /// <summary>状态一栏的文字。可以安装时为 null, 界面在这里放「更新」按钮。</summary>
+    public string? StatusText => Status switch
+    {
+        DriverItemStatus.FirmwareUpdate => "固件, 需用官方工具",
+        DriverItemStatus.Unchecked => "未检查",
+        DriverItemStatus.Unreadable => "未比较",
+        DriverItemStatus.UpToDate => "已更新",
+        _ => null,
+    };
+
+    /// <summary>状态文字的补充说明, 鼠标悬停时显示; 没有时为 null。</summary>
+    public string? StatusTip => Status == DriverItemStatus.Unreadable ? "本机读不到这一项的当前版本, 没法判断有没有新版本" : null;
+}
+
+/// <summary>驱动更新页要显示的内容, 由 DriverService.Describe 给出。</summary>
+public sealed record DriverPage(IReadOnlyList<DriverItem> Items, int UpdateCount, bool Checked, DriverNotice? Notice)
+{
+    /// <summary>标题行的汇总; 没有检查过更新时为 null, 界面保留原来写的那一句。</summary>
+    public string? Summary => Checked ? $"共 {Items.Count} 项, {(UpdateCount > 0 ? $"{UpdateCount} 项可更新" : "没有可更新的")}" : null;
+
+    /// <summary>标题栏徽标的文字, 例如“2 项驱动可更新”; 没有可更新项时为 null, 界面不显示徽标。</summary>
+    public string? BadgeText => UpdateCount > 0 ? $"{UpdateCount} 项驱动可更新" : null;
 }

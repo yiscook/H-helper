@@ -80,7 +80,7 @@ public sealed record DriverCheckResult(IReadOnlyList<DriverUpdate> Updates, IRea
 public static class DriverUpdateCheck
 {
     /// <summary>管家的驱动管理用的检查接口。</summary>
-    public static readonly Uri Endpoint = new("https://update.platform.hihonorcloud.com/hid_and_common/v2/CheckEx.action?latest=true&verType=true&defenceHijack=true");
+    private static readonly Uri Endpoint = new("https://update.platform.hihonorcloud.com/hid_and_common/v2/CheckEx.action?latest=true&verType=true&defenceHijack=true");
 
     /// <summary>检查与下载共用的连接。没有整体超时, 超时由各个请求自己控制。</summary>
     internal static readonly HttpClient Client = new(new SocketsHttpHandler

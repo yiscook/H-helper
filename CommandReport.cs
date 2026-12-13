@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text;
+using HHelper.Core;
 
 namespace HHelper;
 
@@ -9,6 +10,10 @@ namespace HHelper;
 /// </summary>
 internal static class CommandReport
 {
+    /// <summary>结果文件里一步写步骤的写法: [结局] 步骤名, 后面跟系统返回的说明。</summary>
+    public static string StepLine(ActionStep step) =>
+        $"[{step.StateText}] {step.Title}" + (string.IsNullOrEmpty(step.Detail) || step.Detail == step.Title ? string.Empty : $"  ← {step.Detail}");
+
     public static void Write(string path, IReadOnlyList<string> lines)
     {
         var text = string.Join(Environment.NewLine, lines) + Environment.NewLine;

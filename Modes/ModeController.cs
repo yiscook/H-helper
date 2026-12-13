@@ -3,23 +3,14 @@ using HHelper.Core;
 
 namespace HHelper.Modes;
 
-public enum ApplyOutcome
-{
-    Applied,
-    /// <summary>固件的性能模式没有切换(电池供电、适配器功率不足或固件没有响应), 其余设置已按该档应用。</summary>
-    Partial,
-    DryRun,
-    /// <summary>有写操作步骤被拒绝。</summary>
-    Failed,
-    /// <summary>距上一次下发太近, 本次没有执行任何操作。</summary>
-    Ignored,
-}
-
-/// <summary>一次档位应用的结果。</summary>
-public sealed record ApplyResult(ApplyOutcome Outcome, string? FirmwareNote = null, IReadOnlyList<string>? FailedSteps = null);
+/// <summary>
+/// 一次档位应用的结果。Partial: 固件的性能模式没有切换 (电池供电、适配器功率不足或固件没有响应), 原因在 FirmwareNote, 其余设置已按该档应用;
+/// Failed: 有写操作步骤被拒绝, 在 FailedSteps 里; Skipped: 距上一次下发不到 1 秒, 没有执行任何操作。
+/// </summary>
+internal sealed record ApplyResult(Outcome Outcome, string? FirmwareNote = null, IReadOnlyList<string>? FailedSteps = null);
 
 /// <summary>性能档位的应用: 固件性能模式、Windows 电源设置、独显频率与功耗墙、风扇表, 逐项执行并汇总结果。</summary>
-public sealed class ModeController
+internal sealed class ModeController
 {
     /// <summary>荣耀电脑管家判定 HUNTER 模式可用所用的适配器功率门槛(W): 达到它, 或恰好为 94 W 时可用, 读不到功率时也放行。</summary>
     public const int HunterMinAcWatts = 135;
@@ -137,7 +128,7 @@ public sealed class ModeController
             var dryRun = ActionGate.DryRun;
             // 真实执行时限制下发频率, 避免连点造成硬件侧的状态抖动
             if (!dryRun && (DateTime.UtcNow - _lastApply).TotalMilliseconds < 1000)
-                return new ApplyResult(ApplyOutcome.Ignored);
+                return new ApplyResult(Outcome.Skipped);
             if (!dryRun)
                 _lastApply = DateTime.UtcNow;
 
@@ -236,7 +227,7 @@ public sealed class ModeController
                 if (!_config.Save())
                     Notice?.Invoke($"档位已下发, 但没有保存到配置文件: {_config.SaveError}");
             }
-            var outcome = dryRun ? ApplyOutcome.DryRun : failures.Count > 0 ? ApplyOutcome.Failed : firmwareNote is null ? ApplyOutcome.Applied : ApplyOutcome.Partial;
+            var outcome = dryRun ? Outcome.DryRun : failures.Count > 0 ? Outcome.Failed : firmwareNote is null ? Outcome.Done : Outcome.Partial;
             return new ApplyResult(outcome, firmwareNote, failures);
         }
         finally
@@ -287,7 +278,7 @@ public sealed class ModeController
                 failures.AddRange(WriteCustomFan(null, watts));
             else
                 note = "固件不在 HUNTER 模式, 已记住这个选择, 进入 HUNTER 模式后下发";
-            var outcome = dryRun ? ApplyOutcome.DryRun : failures.Count > 0 ? ApplyOutcome.Failed : ApplyOutcome.Applied;
+            var outcome = dryRun ? Outcome.DryRun : failures.Count > 0 ? Outcome.Failed : Outcome.Done;
             return new ApplyResult(outcome, note, failures);
         }
         finally
@@ -538,7 +529,7 @@ public sealed class ModeController
                 if (!_config.Save())
                     Notice?.Invoke($"已交还给固件管理, 但没有保存到配置文件: {_config.SaveError}");
             }
-            var outcome = dryRun ? ApplyOutcome.DryRun : failures.Count > 0 ? ApplyOutcome.Failed : firmwareNote is null ? ApplyOutcome.Applied : ApplyOutcome.Partial;
+            var outcome = dryRun ? Outcome.DryRun : failures.Count > 0 ? Outcome.Failed : firmwareNote is null ? Outcome.Done : Outcome.Partial;
             return new ApplyResult(outcome, firmwareNote, failures);
         }
         finally

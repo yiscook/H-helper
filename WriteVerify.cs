@@ -66,7 +66,8 @@ public static class WriteVerify
             }
             finally
             {
-                PowerSettings.Restore(def, before.Ac, before.Dc);
+                // 恢复那一步也留在步骤记录里; 没恢复成功时下面回读那一项会报未通过
+                passed &= PowerSettings.Restore(def, before.Ac, before.Dc).Ok;
             }
             var after = PowerSettings.Read(def);
             Check("恢复后回读", after.Ac == before.Ac && after.Dc == before.Dc, $"交流 {after.Ac} / 电池 {after.Dc}");

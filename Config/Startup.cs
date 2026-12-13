@@ -4,7 +4,7 @@ using Microsoft.Win32;
 namespace HHelper.Config;
 
 /// <summary>开机自启: 当前用户的 Run 注册表项。</summary>
-public static class Startup
+internal static class Startup
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "HHelper";

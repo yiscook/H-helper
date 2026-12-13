@@ -28,8 +28,6 @@ public sealed class AppConfig
     /// <summary>启动时恢复上次使用的档位。</summary>
     public bool RestoreTierOnStart { get; set; }
 
-    public bool StartWithWindows { get; set; }
-
     public bool StartMinimized { get; set; } = true;
 
     /// <summary>关闭窗口时收到托盘而不是退出。</summary>

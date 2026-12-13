@@ -34,16 +34,7 @@ public sealed record GpuSwitchPlan(GpuMode Target, List<string> Steps, List<stri
     };
 }
 
-public enum GpuSwitchOutcome
-{
-    Done,
-    /// <summary>独显已在位, 内屏的显示输出要在 NVIDIA App 里切换。</summary>
-    Partial,
-    DryRun,
-    Failed,
-}
-
-public sealed class GpuModeController
+internal sealed class GpuModeController
 {
     private static readonly TimeSpan EjectTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan InsertTimeout = TimeSpan.FromSeconds(40);
@@ -95,7 +86,7 @@ public sealed class GpuModeController
     }
 
     /// <summary>切换没有完成: 报告原因, 记下来给界面。</summary>
-    private GpuSwitchOutcome Fail(string text, GpuSwitchOutcome outcome)
+    private Outcome Fail(string text, Outcome outcome)
     {
         Report(text);
         LastFailure = text;
@@ -235,7 +226,7 @@ public sealed class GpuModeController
     }
 
     /// <summary>执行显卡模式切换。切换会造成画面中断并可能中断正在使用独显的程序, 本方法不含交互式确认。</summary>
-    public async Task<GpuSwitchOutcome> SwitchAsync(GpuMode target, HardwareSnapshot snapshot)
+    public async Task<Outcome> SwitchAsync(GpuMode target, HardwareSnapshot snapshot)
     {
         await _switchLock.WaitAsync().ConfigureAwait(false);
         try
@@ -248,7 +239,7 @@ public sealed class GpuModeController
             if (plan.AlreadyThere)
             {
                 Report($"已经是 {plan.TargetName} 模式");
-                return ActionGate.DryRun ? GpuSwitchOutcome.DryRun : GpuSwitchOutcome.Done;
+                return ActionGate.DryRun ? Outcome.DryRun : Outcome.Done;
             }
 
             var dryRun = ActionGate.DryRun;
@@ -261,7 +252,7 @@ public sealed class GpuModeController
             // 读不到内屏由哪块显卡输出时(独显直出并连接了外接显示器会出现)确认不了切换结果: 除“独显已弹出时留在集显”外不做动作
             if (!dryRun && panel is null && (IsOn(snapshot.Dgpu) || target != GpuMode.Eco))
             {
-                return Fail("读不到内屏由哪块显卡输出, 没有切换。连接了外接显示器时先拔掉再试, 或到 NVIDIA App → 系统 → 显示器模式 里手动选择", GpuSwitchOutcome.Partial);
+                return Fail("读不到内屏由哪块显卡输出, 没有切换。连接了外接显示器时先拔掉再试, 或到 NVIDIA App → 系统 → 显示器模式 里手动选择", Outcome.Partial);
             }
 
             // 弹出独显之前内屏没有切回核显, 或驱动没有记下新的显示模式: 驱动记住的还是独显直出
@@ -327,16 +318,16 @@ public sealed class GpuModeController
                         if (target == GpuMode.DgpuDirect)
                             _directEnteredTicks = DateTime.UtcNow.Ticks;
                         Report($"已切换到 {plan.TargetName}");
-                        return GpuSwitchOutcome.Done;
+                        return Outcome.Done;
                     }
                     if (_blocked is not null)
-                        return Fail($"没有切到{plan.TargetName}, 现在是混合模式。{_blocked}", GpuSwitchOutcome.Partial);
+                        return Fail($"没有切到{plan.TargetName}, 现在是混合模式。{_blocked}", Outcome.Partial);
                     return Fail(route switch
                     {
                         PanelRoute.Driver => $"独显已在位, 但驱动没有把内屏的显示输出切到独显。点「集显」, 等独显弹出后再点「独显直出」; 仍不行时重启电脑",
                         PanelRoute.App => $"独显已在位, 但内屏的显示输出没有切到独显。请手动打开 NVIDIA App → 系统 → 显示器模式, 选“{NvidiaApp.Label(NvidiaDisplayMode.NvidiaGpu)}”; 切换后这里会自动显示为独显直出",
                         _ => $"独显已在位, 但内屏的显示输出只能由 NVIDIA 驱动切换。安装 NVIDIA App 后, 到它的“系统 → 显示器模式”里选“{NvidiaApp.Label(NvidiaDisplayMode.NvidiaGpu)}”",
-                    }, GpuSwitchOutcome.Partial);
+                    }, Outcome.Partial);
                 }
             }
 
@@ -345,17 +336,17 @@ public sealed class GpuModeController
                 if (dryRun)
                 {
                     Report("演练完成, 以上为切换时将执行的动作");
-                    return GpuSwitchOutcome.DryRun;
+                    return Outcome.DryRun;
                 }
-                return Fail((_blocked ?? _lastNote) is { } note ? $"切换没有完成: {note}" : "切换没有完成, 请查看日志", GpuSwitchOutcome.Failed);
+                return Fail((_blocked ?? _lastNote) is { } note ? $"切换没有完成: {note}" : "切换没有完成, 请查看日志", Outcome.Failed);
             }
             if (dgpuModeKept)
-                return Fail($"已切到{plan.TargetName}, 但内屏的显示输出没有先切回核显。{_blocked ?? "NVIDIA 驱动没有及时记下新的显示模式"}; 驱动记住的还是独显直出, 独显接回后约半分钟内屏会自己切到独显, 想留在混合就到时再点一次「混合」", GpuSwitchOutcome.Partial);
+                return Fail($"已切到{plan.TargetName}, 但内屏的显示输出没有先切回核显。{_blocked ?? "NVIDIA 驱动没有及时记下新的显示模式"}; 驱动记住的还是独显直出, 独显接回后约半分钟内屏会自己切到独显, 想留在混合就到时再点一次「混合」", Outcome.Partial);
             Report(dryRun ? $"演练完成, 以上为切换到 {plan.TargetName} 时将执行的动作" : $"已切换到 {plan.TargetName}");
             // 独显没有离开系统就切了回来, 驱动要再过一会儿才能接受下一次切到独显的请求
             if (!dryRun && target == GpuMode.Hybrid && panel == DisplayAdapterVendor.Nvidia && RecentlyEnteredDirect())
                 Report("切到独显直出后不到一分钟就切回了混合: 驱动这时会记错走线, 接下来点「独显直出」时会让独显离开系统几秒再接回");
-            return dryRun ? GpuSwitchOutcome.DryRun : GpuSwitchOutcome.Done;
+            return dryRun ? Outcome.DryRun : Outcome.Done;
         }
         finally
         {

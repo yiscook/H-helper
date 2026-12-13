@@ -7,7 +7,7 @@ using Microsoft.Win32;
 namespace HHelper.Core;
 
 /// <summary>一台在位的设备与它正在使用的驱动。</summary>
-public sealed record PresentDevice(string InstanceId, string[] HardwareIds, string DriverVersion, string DriverProvider, string Description);
+internal sealed record PresentDevice(string InstanceId, string[] HardwareIds, string DriverVersion, string DriverProvider, string Description);
 
 /// <summary>一项驱动在本机上的状态。</summary>
 public sealed record DriverState(DriverEntry Entry, bool Present, string Version)
@@ -38,7 +38,7 @@ public static class DriverStateReader
     private static readonly char[] Separators = { '.', '(', ')', ' ', '_' };
 
     /// <summary>枚举在位的设备, 取每台的硬件 ID 与正在使用的驱动。</summary>
-    public static IReadOnlyList<PresentDevice> PresentDevices()
+    private static IReadOnlyList<PresentDevice> PresentDevices()
     {
         var set = SetupDiGetClassDevsW(IntPtr.Zero, null, IntPtr.Zero, DigcfPresent | DigcfAllClasses);
         if (set == new IntPtr(-1))
@@ -73,9 +73,9 @@ public static class DriverStateReader
     /// 读出清单里每一项在本机的状态。同一个编号有多条时, 只留硬件在位的那一条;
     /// 读的是设备正在使用的驱动, 不是驱动库里版本最高的包: 驱动库里有比设备所用版本更新的包时, 仍以设备所用的为准。
     /// </summary>
-    public static IReadOnlyList<DriverState> Read(IReadOnlyList<PresentDevice>? devices = null)
+    public static IReadOnlyList<DriverState> Read()
     {
-        devices ??= PresentDevices();
+        var devices = PresentDevices();
         var states = new List<DriverState>();
         foreach (var group in DriverCatalog.All.GroupBy(entry => entry.Id))
         {

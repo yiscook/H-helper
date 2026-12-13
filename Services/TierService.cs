@@ -5,28 +5,39 @@ using HHelper.Modes;
 namespace HHelper.Services;
 
 /// <summary>性能档位与自定义风扇: 整档下发、交还给固件、选手动风扇档。</summary>
-public sealed class TierService(ModeController modes, AppConfig config, Action<OpEvent> raise)
+public sealed class TierService
 {
+    private readonly ModeController _modes;
+    private readonly AppConfig _config;
+    private readonly Action<OpEvent> _raise;
+
+    internal TierService(ModeController modes, AppConfig config, Action<OpEvent> raise)
+    {
+        _modes = modes;
+        _config = config;
+        _raise = raise;
+    }
+
     /// <summary>H-Helper 最近一次成功下发的档位; 开机后还没有下发过时为 null。</summary>
-    public PerformanceTier? Current => modes.CurrentTier;
+    public PerformanceTier? Current => _modes.CurrentTier;
 
     /// <summary>有档位正在下发。</summary>
-    public bool Busy => modes.Busy;
+    public bool Busy => _modes.Busy;
 
     /// <summary>手动选择的风扇档位, null 表示不手动指定。</summary>
-    public FanLevel? CustomFan => modes.CustomFan;
+    public FanLevel? CustomFan => _modes.CustomFan;
 
     /// <summary>本工具最近一次切换成功的固件性能模式; 用来分辨固件模式是不是被别的程序改掉的。</summary>
-    public FirmwareMode? RequestedFirmware => modes.RequestedFirmware;
+    public FirmwareMode? RequestedFirmware => _modes.RequestedFirmware;
 
     /// <summary>整档下发会把独显的频率上限与功耗墙写进驱动, 那之后由它记住这两个目标, 独显接回后按目标重新下发。由 host 接上。</summary>
     public GpuLimitService? GpuLimits { get; set; }
 
     /// <summary>一个档位生效的内容: 默认值叠上用户的自定义。</summary>
-    public TierProfile Resolve(PerformanceTier tier) => modes.Resolve(tier);
+    public TierProfile Resolve(PerformanceTier tier) => _modes.Resolve(tier);
 
     /// <summary>按硬件当前的状态识别所处的档位; 读不到时为 null。</summary>
-    public PerformanceTier? Detect(HardwareSnapshot snapshot) => modes.Detect(snapshot);
+    public PerformanceTier? Detect(HardwareSnapshot snapshot) => _modes.Detect(snapshot);
 
     /// <summary>
     /// 整档下发: 固件的性能模式、电源滑块、处理器电源设置、独显的频率上限与功耗墙、风扇表。
@@ -34,13 +45,13 @@ public sealed class TierService(ModeController modes, AppConfig config, Action<O
     /// </summary>
     public async Task<OpResult<TierProfile>> ApplyAsync(PerformanceTier tier, BatteryState? battery = null)
     {
-        var profile = modes.Resolve(tier);
+        var profile = _modes.Resolve(tier);
         try
         {
-            var result = await modes.ApplyAsync(tier, profile, battery).ConfigureAwait(false);
-            if (result.Outcome != ApplyOutcome.Ignored)
+            var result = await _modes.ApplyAsync(tier, profile, battery).ConfigureAwait(false);
+            if (result.Outcome != Outcome.Skipped)
                 GpuLimits?.Remember(profile.GpuClockMaxMhz, profile.GpuPowerLimitWatts);
-            return OpResult<TierProfile>.With(Map(result.Outcome), Describe(profile, result), profile, result.FailedSteps);
+            return OpResult<TierProfile>.With(result.Outcome, Describe(profile, result), profile, result.FailedSteps, Notes(result.FirmwareNote));
         }
         catch (Exception e)
         {
@@ -48,12 +59,28 @@ public sealed class TierService(ModeController modes, AppConfig config, Action<O
         }
     }
 
+    /// <summary>只切换固件的性能模式, 其余设置不动。条件不满足时为 Skipped, 原因在 Message 里。</summary>
+    public async Task<OpResult> SetFirmwareAsync(FirmwareMode mode, BatteryState? battery = null)
+    {
+        try
+        {
+            var note = await _modes.SetFirmwareAsync(mode, battery).ConfigureAwait(false);
+            return note is null
+                ? OpResult.Of(ActionGate.DryRun ? Outcome.DryRun : Outcome.Done, $"固件性能模式 → {mode.Name()}")
+                : OpResult.Of(Outcome.Skipped, note);
+        }
+        catch (Exception e)
+        {
+            return OpResult.Of(Outcome.Failed, e.Message);
+        }
+    }
+
     /// <summary>供电方式变化时切到该方式下设定的档位; 没有设定、或当前已是这一档时不做。</summary>
     public async Task<OpResult<TierProfile>> ApplyForPowerAsync(bool onAc)
     {
-        if ((onAc ? config.AcTier : config.BatteryTier) is not { } target || modes.CurrentTier == target)
+        if ((onAc ? _config.AcTier : _config.BatteryTier) is not { } target || _modes.CurrentTier == target)
             return OpResult<TierProfile>.With(Outcome.Skipped, string.Empty, null);
-        raise(new OpEvent(OpEventKind.Notice, $"{(onAc ? "已接回适配器" : "已改为电池供电")}: 按设置切到「{PerformanceModes.Default(target).Name}」档"));
+        _raise(new OpEvent(OpEventKind.Notice, $"{(onAc ? "已接回适配器" : "已改为电池供电")}: 按设置切到「{PerformanceModes.Default(target).Name}」档"));
         return await ApplyAsync(target).ConfigureAwait(false);
     }
 
@@ -65,8 +92,8 @@ public sealed class TierService(ModeController modes, AppConfig config, Action<O
     {
         try
         {
-            var result = await modes.RestoreAutomaticAsync().ConfigureAwait(false);
-            return OpResult.Of(Map(result.Outcome), DescribeRestore(result), result.FailedSteps);
+            var result = await _modes.RestoreAutomaticAsync().ConfigureAwait(false);
+            return OpResult.Of(result.Outcome, DescribeRestore(result), result.FailedSteps, Notes(result.FirmwareNote));
         }
         catch (Exception e)
         {
@@ -80,14 +107,14 @@ public sealed class TierService(ModeController modes, AppConfig config, Action<O
         var chosen = level is { } picked ? $"自定义风扇 → {picked.Name()}" : "自定义风扇 → 自动";
         try
         {
-            var result = await modes.SetCustomFanAsync(level).ConfigureAwait(false);
-            var notes = result.FirmwareNote is { } note ? new[] { "自定义风扇: " + note } : Array.Empty<string>();
+            var result = await _modes.SetCustomFanAsync(level).ConfigureAwait(false);
+            var notes = Notes(result.FirmwareNote);
             return result.Outcome switch
             {
-                ApplyOutcome.Failed => OpResult.Of(Outcome.Failed,
-                    $"自定义风扇没有完全成功: {string.Join("、", result.FailedSteps ?? Array.Empty<string>())}。详见日志", notes),
-                ApplyOutcome.DryRun => OpResult.Of(Outcome.DryRun, $"演练: {chosen}, 没有写入", notes),
-                _ => OpResult.Of(Outcome.Done, chosen, notes),
+                Outcome.Failed => OpResult.Of(Outcome.Failed,
+                    $"自定义风扇没有完全成功: {string.Join("、", result.FailedSteps ?? Array.Empty<string>())}。详见日志", result.FailedSteps, notes),
+                Outcome.DryRun => OpResult.Of(Outcome.DryRun, $"演练: {chosen}, 没有写入", notes: notes),
+                _ => OpResult.Of(Outcome.Done, chosen, notes: notes),
             };
         }
         catch (Exception e)
@@ -110,6 +137,44 @@ public sealed class TierService(ModeController modes, AppConfig config, Action<O
                 : $"{wanted.Name()}已下发, 固件当前选中的是{table}, 与设置不一致";
     }
 
+    /// <summary>固件性能模式那一步的说明; 没有时为 null。</summary>
+    private static IReadOnlyList<string>? Notes(string? firmwareNote) => firmwareNote is { } note ? new[] { note } : null;
+
+    /// <summary>还没有下发过档位时, 说明电脑现在处于哪个档位的状态, 以及它与 H-Helper 下发的关系; shownTier 是按硬件识别出的档位。</summary>
+    public string DescribeCurrent(HardwareSnapshot snapshot, PerformanceTier? shownTier)
+    {
+        const string tail = "点任一档位就按那一档整档下发。";
+        return shownTier is { } tier
+            ? $"现在处于「{Resolve(tier).Name}」档的状态(不是 H-Helper 下发的)。{tail}"
+            : snapshot.PerformanceMode is { } mode
+                ? $"现在的状态不属于任何档位(固件{mode.Name()})。{tail}"
+                : "读不到固件的性能模式, 判断不了当前处于哪一档; 原因见日志";
+    }
+
+    /// <summary>
+    /// 固件性能模式被 Fn+P 或别的程序改掉时给出提示, 每种模式只给一次; 没有被改掉时为 null。
+    /// 档位按钮随后显示的是硬件当前状态对应的档位, 不说明会让人以为它是 H-Helper 切过去的。
+    /// snapshot 是调用方手里的读数, 可能采集于本工具自己切换之前, 提示前按固件当前的状态核对。
+    /// </summary>
+    public string? ExternalModeChange(HardwareSnapshot snapshot)
+    {
+        if (snapshot.PerformanceMode is not { } actual || _modes.RequestedFirmware is not { } requested || requested == actual)
+        {
+            _notifiedExternalMode = null;
+            return null;
+        }
+        if (_modes.Busy || _notifiedExternalMode == actual)
+            return null;
+        if (Bios.ReadFirmwareMode() is not { } currentMode || currentMode == _modes.RequestedFirmware)
+            return null;
+        _notifiedExternalMode = currentMode;
+        var tier = _modes.CurrentTier is { } current ? $"「{PerformanceModes.Default(current).Name}」档的固件部分已不生效, " : string.Empty;
+        return $"固件性能模式变成了{currentMode.Name()}, 不是 H-Helper 切换的(Fn+P 或其它程序); {tier}点任一档位可重新应用";
+    }
+
+    /// <summary>已经提示过的外部改动对应的固件模式; 与本工具请求的模式一致时清空。</summary>
+    private FirmwareMode? _notifiedExternalMode;
+
     public static string OverlayName(PowerOverlay? overlay) => overlay switch
     {
         PowerOverlay.BetterBattery => "最佳能效",
@@ -125,13 +190,13 @@ public sealed class TierService(ModeController modes, AppConfig config, Action<O
         string head;
         switch (result.Outcome)
         {
-            case ApplyOutcome.Partial:
+            case Outcome.Partial:
                 return $"「{profile.Name}」只应用了一部分: 固件的性能模式没有切换, {result.FirmwareNote}。处理器设置、电源滑块与频率上限已按本档下发。{Settings(profile)}。";
-            case ApplyOutcome.Failed:
+            case Outcome.Failed:
                 return $"「{profile.Name}」已下发, 但有步骤没有成功: {failed}。详见日志";
-            case ApplyOutcome.DryRun:
+            case Outcome.DryRun:
                 return $"演练「{profile.Name}」: {profile.Summary}";
-            case ApplyOutcome.Ignored:
+            case Outcome.Skipped:
                 return "距上一次下发不到 1 秒, 这次没有执行; 稍后再点一次本档位";
             default:
                 head = profile.Firmware switch
@@ -152,20 +217,11 @@ public sealed class TierService(ModeController modes, AppConfig config, Action<O
         var failed = string.Join("、", result.FailedSteps ?? Array.Empty<string>());
         return result.Outcome switch
         {
-            ApplyOutcome.DryRun => "演练「恢复自动」: 切到固件的智能模式, 解除 4060 频率锁定。处理器电源设置、电源滑块与档位里的风扇表保持不变",
-            ApplyOutcome.Failed => $"恢复自动没有完全完成: {failed}。详见日志",
-            ApplyOutcome.Partial => $"恢复自动只应用了一部分: 固件的性能模式没有切换, {result.FirmwareNote}。4060 频率锁定已解除(独显不在位时无需解除)",
-            ApplyOutcome.Ignored => "距上一次下发不到 1 秒, 这次没有执行; 稍后再点一次「恢复自动」",
+            Outcome.DryRun => "演练「恢复自动」: 切到固件的智能模式, 解除 4060 频率锁定。处理器电源设置、电源滑块与档位里的风扇表保持不变",
+            Outcome.Failed => $"恢复自动没有完全完成: {failed}。详见日志",
+            Outcome.Partial => $"恢复自动只应用了一部分: 固件的性能模式没有切换, {result.FirmwareNote}。4060 频率锁定已解除(独显不在位时无需解除)",
+            Outcome.Skipped => "距上一次下发不到 1 秒, 这次没有执行; 稍后再点一次「恢复自动」",
             _ => "已交还给固件管理: 固件智能模式, 4060 频率锁定已解除(独显不在位时无需解除)。处理器电源设置、电源滑块与档位里的风扇表保持最后一次档位下发的值, 手动选的风扇档位交还给固件的默认表",
         };
     }
-
-    private static Outcome Map(ApplyOutcome outcome) => outcome switch
-    {
-        ApplyOutcome.Applied => Outcome.Done,
-        ApplyOutcome.DryRun => Outcome.DryRun,
-        ApplyOutcome.Partial => Outcome.Partial,
-        ApplyOutcome.Ignored => Outcome.Skipped,
-        _ => Outcome.Failed,
-    };
 }

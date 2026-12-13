@@ -1,8 +1,7 @@
 using System.IO;
-using System.Text;
-using HHelper.Config;
 using HHelper.Core;
 using HHelper.Modes;
+using HHelper.Services;
 
 namespace HHelper;
 
@@ -10,7 +9,7 @@ namespace HHelper;
 public static class TierCommand
 {
     /// <summary>返回 false 表示参数不认识、档位没有下发或没有完全生效, 原因在输出文件里。</summary>
-    public static bool Run(string[] args)
+    public static bool Run(string[] args, HHelperHost host)
     {
         var index = Array.IndexOf(args, "--apply-tier");
         var name = index + 1 < args.Length && !args[index + 1].StartsWith("--") ? args[index + 1] : string.Empty;
@@ -18,15 +17,18 @@ public static class TierCommand
         var firmwareOnly = args.Contains("--firmware-only");
         var lines = new List<string>();
         var succeeded = false;
-        using var monitor = new HardwareMonitor();
+        host.Events += message =>
+        {
+            if (message.Record is { } step)
+                lines.Add("  " + CommandReport.StepLine(step));
+            else if (message.Kind == OpEventKind.Notice)
+                lines.Add("  " + message.Text);
+        };
         try
         {
             var profile = PerformanceModes.Defaults.FirstOrDefault(p => p.Name == name || string.Equals(p.Tier.ToString(), name, StringComparison.OrdinalIgnoreCase))
                 ?? throw new ArgumentException($"不认识的档位「{name}」, 可用的档位: {string.Join(" / ", PerformanceModes.Defaults.Select(p => p.Name))}");
             lines.Add($"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  档位 {profile.Name}  {(ActionGate.DryRun ? "演练模式" : "真实执行")}{(firmwareOnly ? "  只切换固件的性能模式" : string.Empty)}");
-            var modes = new ModeController(monitor, App.Config);
-            ActionGate.StepRaised += step => lines.Add($"  [{step.StateText}] {step.Title}" + (string.IsNullOrEmpty(step.Detail) || step.Detail == step.Title ? string.Empty : $"  ← {step.Detail}"));
-            modes.Notice += text => lines.Add("  " + text);
             BatteryState? battery = null;
             try
             {
@@ -38,18 +40,22 @@ public static class TierCommand
             if (firmwareOnly)
             {
                 var before = Bios.ReadFirmwareMode();
-                var note = modes.SetFirmwareAsync(profile.Firmware, battery).GetAwaiter().GetResult();
+                var switched = host.Tiers.SetFirmwareAsync(profile.Firmware, battery).GetAwaiter().GetResult();
+                if (switched.Outcome == Outcome.Failed)
+                    throw new InvalidOperationException(switched.Message);
                 var outcome = ActionGate.DryRun ? "演练完成, 未写入" : before == profile.Firmware ? "固件本来就处于目标模式" : "已切换";
-                lines.Add($"  结果: {(note is null ? outcome : "没有切换: " + note)}");
-                succeeded = note is null;
+                lines.Add($"  结果: {(switched.Outcome == Outcome.Skipped ? "没有切换: " + switched.Message : outcome)}");
+                succeeded = switched.Outcome != Outcome.Skipped;
             }
             else
             {
-                var result = modes.ApplyAsync(profile.Tier, battery: battery).GetAwaiter().GetResult();
-                var note = result.FirmwareNote is null ? string.Empty : $"  ({result.FirmwareNote})";
-                var failed = result.FailedSteps is { Count: > 0 } steps ? "  没有成功的步骤: " + string.Join("、", steps) : string.Empty;
-                lines.Add($"  结果: {result.Outcome}{note}{failed}");
-                succeeded = result.Outcome is ApplyOutcome.Applied or ApplyOutcome.DryRun;
+                var result = host.Tiers.ApplyAsync(profile.Tier, battery: battery).GetAwaiter().GetResult();
+                if (result.Outcome == Outcome.Failed && result.Details.Count == 0)
+                    throw new InvalidOperationException(result.Message);
+                var note = result.Notes.FirstOrDefault() is { } firmwareNote ? $"  ({firmwareNote})" : string.Empty;
+                var failed = result.Details.Count > 0 ? "  没有成功的步骤: " + string.Join("、", result.Details) : string.Empty;
+                lines.Add($"  结果: {result.Outcome switch { Outcome.Done => "Applied", Outcome.Skipped => "Ignored", var other => other.ToString() }}{note}{failed}");
+                succeeded = result.Outcome is Outcome.Done or Outcome.DryRun;
             }
             if (!ActionGate.DryRun)
                 lines.Add($"  切换后的固件性能模式: {Bios.ReadFirmwareMode()?.Name() ?? "读取不到"}");

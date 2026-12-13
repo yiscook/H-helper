@@ -3,6 +3,7 @@ using System.Text;
 using HHelper.Config;
 using HHelper.Core;
 using HHelper.Modes;
+using HHelper.Services;
 
 namespace HHelper;
 
@@ -12,19 +13,19 @@ namespace HHelper;
 /// </summary>
 public static class SelfCheck
 {
-    private static string OutcomeText<T>(Task<T> task)
-    {
-        try
-        {
-            return task.GetAwaiter().GetResult()?.ToString() ?? "完成";
-        }
-        catch (Exception e)
-        {
-            return $"失败: {e.Message}";
-        }
-    }
+    /// <summary>一次操作的结局; 没有成功时写原因。</summary>
+    private static string OutcomeText(OpResult result)
+        => result.Outcome == Outcome.Failed ? $"失败: {result.Message}" : result.Outcome.ToString();
 
-    private static ApplyResult Collect(Task<ApplyResult> task)
+    /// <summary>一步写操作的结局, 写法与步骤行里方括号中的相同。</summary>
+    private static string StepOutcome(OpResult result) => result.Outcome switch
+    {
+        Outcome.Done => "已执行",
+        Outcome.DryRun => "演练",
+        _ => "失败",
+    };
+
+    private static OpResult Collect(Task<OpResult> task)
     {
         try
         {
@@ -32,7 +33,19 @@ public static class SelfCheck
         }
         catch (Exception e)
         {
-            return new ApplyResult(ApplyOutcome.Failed, FailedSteps: new[] { e.Message });
+            return OpResult.Of(Outcome.Failed, e.Message, new[] { e.Message });
+        }
+    }
+
+    private static OpResult<T> Collect<T>(Task<OpResult<T>> task)
+    {
+        try
+        {
+            return task.GetAwaiter().GetResult();
+        }
+        catch (Exception e)
+        {
+            return OpResult<T>.With(Outcome.Failed, e.Message, default, new[] { e.Message });
         }
     }
 
@@ -60,11 +73,11 @@ public static class SelfCheck
         }
     }
 
-    private static string Describe(ApplyResult result) => result.Outcome switch
+    private static string Describe(OpResult result) => result.Outcome switch
     {
-        ApplyOutcome.Partial => $"{result.Outcome}: 固件的性能模式没有切换, {result.FirmwareNote}",
-        ApplyOutcome.Failed => $"{result.Outcome}: {string.Join("、", result.FailedSteps ?? Array.Empty<string>())}",
-        ApplyOutcome.DryRun => "演练完成, 未写入",
+        Outcome.Partial => $"{result.Outcome}: 固件的性能模式没有切换, {result.Notes.FirstOrDefault()}",
+        Outcome.Failed => $"{result.Outcome}: {(result.Details.Count > 0 ? string.Join("、", result.Details) : result.Message)}",
+        Outcome.DryRun => "演练完成, 未写入",
         _ => result.Outcome.ToString(),
     };
 
@@ -74,7 +87,6 @@ public static class SelfCheck
         ActionGate.DryRun = true;
         var report = new StringBuilder();
         var steps = new List<ActionStep>();
-        ActionGate.StepRaised += steps.Add;
         var target = outputPath ?? Path.Combine(AppContext.BaseDirectory, "selfcheck.txt");
         var complete = true;
 
@@ -105,7 +117,7 @@ public static class SelfCheck
             Line($"时间: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
             Line($"管理员权限: {(CpuPowerMeter.IsElevated ? "是" : "否")}");
             Line($"演练模式: {ActionGate.DryRun}");
-            var managers = App.RunningManagerProcesses().ToList();
+            var managers = HHelperHost.RunningManagerProcesses().ToList();
             Line($"管家性能进程: {(managers.Count == 0 ? "未运行" : string.Join(", ", managers))}");
             Line(TimerResolution.Describe());
 
@@ -257,64 +269,63 @@ public static class SelfCheck
             }
 
             Section("操作流程演练 (不写任何设置)");
-            var config = new AppConfig { Persist = false };
-            var monitor = new HardwareMonitor();
-            var modes = new ModeController(monitor, config);
+            using var host = HHelperHost.Create(new AppConfig { Persist = false });
+            host.Events += message =>
+            {
+                if (message.Record is { } step)
+                    steps.Add(step);
+            };
             foreach (var tier in PerformanceModes.Defaults)
             {
                 steps.Clear();
-                var result = Collect(modes.ApplyAsync(tier.Tier, battery: Battery.Read()));
+                var result = Collect(host.Tiers.ApplyAsync(tier.Tier, battery: Battery.Read()));
                 Line($"档位 {tier.Name} → {Describe(result)}");
                 foreach (var step in steps)
                     Line($"    [{step.StateText}] {step.Title}" + (step.Detail is null ? string.Empty : $"  ← {step.Detail}"));
             }
 
             steps.Clear();
-            Line($"恢复自动 → {Describe(Collect(modes.RestoreAutomaticAsync()))}");
+            Line($"恢复自动 → {Describe(Collect(host.Tiers.RestoreAutomaticAsync()))}");
             foreach (var step in steps)
                 Line($"    [{step.StateText}] {step.Title}" + (step.Detail is null ? string.Empty : $"  ← {step.Detail}"));
 
             foreach (var level in Enum.GetValues<FanLevel>())
             {
                 steps.Clear();
-                var fan = Collect(modes.SetCustomFanAsync(level));
-                Line($"自定义风扇{level.Name()} → {Describe(fan)}{(fan.FirmwareNote is { } fanNote ? $" ({fanNote})" : string.Empty)}   表号 0x{level.Table():X2}");
+                var fan = Collect(host.Tiers.SetCustomFanAsync(level));
+                Line($"自定义风扇{level.Name()} → {Describe(fan)}{(fan.Notes.FirstOrDefault() is { } fanNote ? $" ({fanNote})" : string.Empty)}   表号 0x{level.Table():X2}");
                 foreach (var step in steps)
                     Line($"    [{step.StateText}] {step.Title}" + (step.Detail is null ? string.Empty : $"  ← {step.Detail}"));
             }
 
             steps.Clear();
-            Line($"自定义风扇 → 自动 → {Describe(Collect(modes.SetCustomFanAsync(null)))}");
+            Line($"自定义风扇 → 自动 → {Describe(Collect(host.Tiers.SetCustomFanAsync(null)))}");
             foreach (var step in steps)
                 Line($"    [{step.StateText}] {step.Title}" + (step.Detail is null ? string.Empty : $"  ← {step.Detail}"));
 
-            var gpuModes = new GpuModeController();
-            var snapshot = new HardwareSnapshot(DateTime.Now, true, null, Bios.Temperature(0), Bios.Temperature(1), null, null, Bios.ReadFanTable(),
-                Array.Empty<byte>(), Bios.ReadFirmwareMode(), Bios.ReadDgpuState(), null, null, Bios.AcWatts(), Battery.Read(), null, nvml is not null, null, null, null, null,
-                Guard(Display.InternalPanelVendor, (DisplayAdapterVendor?)null), Guard(Display.CurrentRefreshRate, 0u));
-            foreach (var mode in Enum.GetValues<GpuMode>())
+            var snapshot = Guard(() => GpuModeService.ReadState(nvml is not null), (HardwareSnapshot?)null);
+            if (snapshot is null)
+                Line("显卡模式 → 读取不到当前状态, 这一部分跳过");
+            foreach (var mode in Enum.GetValues<GpuMode>().Where(_ => snapshot is not null))
             {
                 steps.Clear();
-                var plan = gpuModes.Plan(mode, snapshot);
-                var outcome = OutcomeText(gpuModes.SwitchAsync(mode, snapshot));
+                var plan = host.GpuModes.Plan(mode, snapshot!);
+                var outcome = OutcomeText(host.GpuModes.SwitchAsync(mode, snapshot!).GetAwaiter().GetResult());
                 Line($"显卡模式 {GpuSwitchPlan.Name(mode)} → {outcome}{(plan.AlreadyThere ? " (已是该模式)" : string.Empty)}");
                 foreach (var step in steps)
                     Line($"    [{step.StateText}] {step.Title}" + (step.Detail is null ? string.Empty : $"  ← {step.Detail}"));
             }
 
             steps.Clear();
-            Line($"充电上限 90% → {Bios.SetChargeMode(2, 70, 90).StateText}");
-            Line($"恢复充电 → {Bios.SetChargeMode(3, 95, 100).StateText}");
-            Line($"刷新率 60 Hz → {Display.SetRefreshRate(60).StateText}");
-            nvml?.SetLockedClocks(1200);
-            if (nvml?.PowerLimitAdjustable == true)
-                nvml.SetPowerLimit(30);
-            else
+            Line($"充电上限 90% → {StepOutcome(host.Charge.SetLimitAsync(90).GetAwaiter().GetResult())}");
+            Line($"恢复充电 → {StepOutcome(host.Charge.SetLimitAsync(100).GetAwaiter().GetResult())}");
+            Line($"刷新率 60 Hz → {StepOutcome(host.Display.SetRefreshRateAsync(60).GetAwaiter().GetResult())}");
+            host.GpuLimits.SetAsync(1200, 30).GetAwaiter().GetResult();
+            if (nvml is null || !nvml.PowerLimitAdjustable)
                 Line("    功耗墙: 本机显卡的功耗预算由整机电源管理分配, 驱动不接受客户端设置");
             foreach (var step in steps)
                 Line($"    [{step.StateText}] {step.Title}" + (step.Detail is null ? string.Empty : $"  ← {step.Detail}"));
 
-            monitor.Dispose();
             nvml?.Dispose();
         }
         catch (Exception e)

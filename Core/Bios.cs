@@ -117,7 +117,7 @@ public static class Bios
         return values;
     }
 
-    public static byte? ReadOdv(int index)
+    private static byte? ReadOdv(int index)
     {
         if (!TryRead(out var r, MfidPower, 0x0E, (byte)index) || r.Data.Length < 2)
             return null;
@@ -258,14 +258,6 @@ public static class Bios
     {
         var op = on ? (byte)1 : (byte)0;
         return Write(on ? "给独显上电并通知系统" : "弹出独显", $"HPDG(0xAA, {op})", MfidGraphic, 0x29, 0xAA, op);
-    }
-
-    /// <summary>设置充电起充/停充阈值(百分比), 不改变充电模式。</summary>
-    public static ActionStep SetChargeThreshold(int start, int stop)
-    {
-        if (start is < 0 or > 100 || stop is < 0 or > 100 || start > stop)
-            throw new ArgumentException("充电阈值须满足 0 ≤ 起充 ≤ 停充 ≤ 100");
-        return Write($"充电阈值: 低于 {start}% 开始充, 到 {stop}% 停止", $"SBTT({start}, {stop})", MfidPower, 0x10, (byte)start, (byte)stop);
     }
 
     /// <summary>

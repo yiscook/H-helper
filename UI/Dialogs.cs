@@ -381,10 +381,16 @@ public sealed class CustomTierWindow : DarkDialog
             FanTable = fanTable is null ? null : (byte)(int)fanTable!,
         };
 
-        if (_defaults.Matches(overrides))
-            App.Config.TierOverrides.Remove(_tier);
-        else
-            App.Config.TierOverrides[_tier] = overrides;
+        Saved = App.Host!.Settings.Update(settings =>
+        {
+            if (_defaults.Matches(overrides))
+                settings.TierOverrides.Remove(_tier);
+            else
+                settings.TierOverrides[_tier] = overrides;
+        });
         DialogResult = true;
     }
+
+    /// <summary>保存的结果; 对话框没有被确认时为 null。</summary>
+    public OpResult? Saved { get; private set; }
 }

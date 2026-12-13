@@ -30,26 +30,37 @@ public sealed record HardwareSnapshot(
     /// <summary>固件当前的性能模式名称; 读不到时为 "--"。</summary>
     public string ModeText => PerformanceMode?.Name() ?? "--";
 
-        public string DgpuText => Dgpu switch
-        {
-            DgpuState.Off => "已弹出",
-            DgpuState.On => "运行中",
-            DgpuState.Ejecting => "弹出中",
-            DgpuState.Inserting => "接入中",
-            DgpuState.OnBusy => "在位",
-            _ => "未知",
-        };
+    /// <summary>独显的连接状态; 读不到时是“未知”。</summary>
+    public string DgpuText => Dgpu switch
+    {
+        DgpuState.Off => "已弹出",
+        DgpuState.On => "运行中",
+        DgpuState.Ejecting => "弹出中",
+        DgpuState.Inserting => "接入中",
+        DgpuState.OnBusy => "在位",
+        _ => "未知",
+    };
+
+    /// <summary>读不到独显时的原因, 按固件报告的连接状态区分。</summary>
+    public string GpuMissingText => Dgpu switch
+    {
+        DgpuState.Ejecting => "弹出中",
+        DgpuState.Inserting => "接入中",
+        DgpuState.Off when BiosAvailable => "不在位 (已弹出)",
+        _ when !BiosAvailable => "状态读不到",
+        _ => NvidiaLibraryLoaded ? "重新连接中…" : "驱动库不可用",
+    };
+
+    /// <summary>内屏由哪块显卡输出: 核显、独显或未知。</summary>
+    public string InternalPanelText => InternalPanelVendor switch
+    {
+        DisplayAdapterVendor.Intel => "核显",
+        DisplayAdapterVendor.Nvidia => "独显",
+        _ => "未知",
+    };
 
     /// <summary>固件的模式开关与档位寄存器不一致: 模式切换由 EC 异步完成, 开关先变、档位寄存器随后才跟上。</summary>
     public bool ModeSwitching => PerformanceMode is { } mode && !mode.Followed(Odv);
-
-    /// <summary>可追踪的两项功耗之和: CPU 封装 + 独显。电池供电时与整机放电功率的差值即屏幕、存储、网络等其余部分。</summary>
-    public double? TrackedWatts => (CpuPackageWatts, Nvidia) switch
-    {
-        (not null, { } gpu) => CpuPackageWatts + gpu.PowerWatts,
-        (not null, null) => CpuPackageWatts,
-        _ => null,
-    };
 }
 
 /// <summary>

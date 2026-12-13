@@ -13,20 +13,11 @@ namespace HHelper;
 
 public partial class App : Application
 {
-    /// <summary>
-    /// 荣耀电脑管家的性能进程; 它们与本工具下发同一批硬件设置, 同时运行时会互相覆盖。
-    /// 管家的主服务不在此列: 它自己不下发这些设置。
-    /// </summary>
-    private static readonly string[] ManagerProcesses = { "HnPerfPowerNexus", "HnPerformanceCenter", "HnPerfPowerTool" };
-
     private Mutex? _single;
     private TrayIcon? _tray;
     private MainWindow? _window;
 
-    /// <summary>配置。命令行任务也只用得到它, 所以单独放着。</summary>
-    public static AppConfig Config { get; private set; } = null!;
-
-    /// <summary>后端的入口。只有长驻运行 (面板与托盘) 时才有, 命令行任务里为 null。</summary>
+    /// <summary>后端的入口。面板与托盘运行期间才有; 跑完就退出的任务自己建一个、用完就放。</summary>
     public static HHelperHost? Host { get; private set; }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -58,45 +49,26 @@ public partial class App : Application
 
         if (args.Contains("--driver-check") || args.Contains("--driver-fetch") || args.Contains("--driver-install"))
         {
-            // 询问更新服务器, 按开关决定是否下载、安装; 这次运行不改动配置文件, 记录也不写入日志文件
-            Config = AppConfig.Load();
-            ActionGate.DryRun = args.Contains("--dry");
-            Config.Persist = false;
-            LogBook.Enabled = false;
-            Shutdown(Command(() => DriverCommand.Run(args)));
+            // 询问更新服务器, 按开关决定是否下载、安装
+            Shutdown(RunTask(args, host => DriverCommand.Run(args, host)));
             return;
         }
 
         if (args.Contains("--apply-tier"))
         {
-            // 不带 --dry 就是真实执行; 这次运行不改动配置文件, 记录也不写入日志文件
-            Config = AppConfig.Load();
-            ActionGate.DryRun = args.Contains("--dry");
-            Config.Persist = false;
-            LogBook.Enabled = false;
-            Shutdown(Command(() => TierCommand.Run(args)));
+            Shutdown(RunTask(args, host => TierCommand.Run(args, host)));
             return;
         }
 
         if (args.Contains("--gpu-mode"))
         {
-            // 不带 --dry 就是真实执行; 这次运行不改动配置文件, 记录也不写入日志文件
-            Config = AppConfig.Load();
-            ActionGate.DryRun = args.Contains("--dry");
-            Config.Persist = false;
-            LogBook.Enabled = false;
-            CommandOffUiThread(() => GpuCommand.Run(args));
+            CommandOffUiThread(() => RunTask(args, host => GpuCommand.Run(args, host)));
             return;
         }
 
         if (args.Contains("--fan-level"))
         {
-            // 不带 --dry 就是真实执行; 这次运行不改动配置文件, 记录也不写入日志文件
-            Config = AppConfig.Load();
-            ActionGate.DryRun = args.Contains("--dry");
-            Config.Persist = false;
-            LogBook.Enabled = false;
-            Shutdown(Command(() => FanCommand.Run(args)));
+            Shutdown(RunTask(args, host => FanCommand.Run(args, host)));
             return;
         }
 
@@ -126,16 +98,16 @@ public partial class App : Application
         };
         TaskScheduler.UnobservedTaskException += (_, eventArgs) => eventArgs.SetObserved();
 
-        Config = AppConfig.Load();
+        var config = AppConfig.Load();
         ActionGate.DryRun = args.Contains("--dry");
         // 快照只是渲染界面: 演练流程里改动的档位不写入用户配置, 记录也不写入日志文件
         if (snapshotIndex >= 0)
         {
-            Config.Persist = false;
+            config.Persist = false;
             LogBook.Enabled = false;
         }
 
-        Host = HHelperHost.Start(Config);
+        Host = HHelperHost.Start(config);
 
         _tray = new TrayIcon();
         _tray.LeftClick += ToggleWindow;
@@ -199,7 +171,7 @@ public partial class App : Application
                 timer.Start();
                 return;
             }
-            if (args.Contains("--minimized") || (Config.StartMinimized && !args.Contains("--show")))
+            if (args.Contains("--minimized") || (config.StartMinimized && !args.Contains("--show")))
             {
                 _window.HideToTray();
                 _tray.SetTooltip("H-Helper 已在后台运行, 单击图标打开");
@@ -218,18 +190,32 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// 在线程池线程上执行命令行任务, 由那个线程结束进程; 界面的线程不参与, 停在一个不会触发的等待里。
+    /// 跑一个跑完就退出的命令行任务, 返回进程的退出码。不带 --dry 就是真实执行;
+    /// 这次运行不改动配置文件, 记录也不写入日志文件。
+    /// </summary>
+    private static int RunTask(string[] args, Func<HHelperHost, bool> task)
+    {
+        var config = AppConfig.Load();
+        ActionGate.DryRun = args.Contains("--dry");
+        config.Persist = false;
+        LogBook.Enabled = false;
+        using var host = HHelperHost.Create(config);
+        return Command(() => task(host));
+    }
+
+    /// <summary>
+    /// 在线程池线程上执行命令行任务, 由那个线程带着任务的退出码结束进程; 界面的线程不参与, 停在一个不会触发的等待里。
     /// 界面的线程带着消息队列: 独显被系统移除的途中, 它一从等待中被唤醒就去处理窗口消息, 到移除结束才返回,
     /// 在它上面等任务, 结果会晚两三分钟写出。Shutdown 只能由界面的线程调用, 所以这里不走界面的退出流程。
     /// </summary>
-    private void CommandOffUiThread(Func<bool> task)
+    private void CommandOffUiThread(Func<int> task)
     {
         ThreadPool.QueueUserWorkItem(_ =>
         {
             var code = 2;
             try
             {
-                code = Command(task);
+                code = task();
             }
             finally
             {
@@ -320,9 +306,6 @@ public partial class App : Application
 
     /// <summary>托盘菜单里“自定义风扇 → 自动”的命令号, 五个档位依次排在它后面。</summary>
     private const int FanAutoCommand = 200;
-
-    public static IEnumerable<string> RunningManagerProcesses() =>
-        ManagerProcesses.Where(name => Process.GetProcessesByName(name).Length > 0);
 
     public static void ExitApplication()
     {

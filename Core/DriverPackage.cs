@@ -29,7 +29,7 @@ public static class DriverDownload
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(60);
 
     /// <summary>各项的包放在 %LocalAppData%\H-Helper\drivers\ 下, 目录名是“编号_版本”。校验过的包留着, 下次不重复下载。</summary>
-    public static string FolderFor(DriverUpdate update) =>
+    private static string FolderFor(DriverUpdate update) =>
         Path.Combine(AppConfig.Folder, "drivers", $"{update.Offer.Id}_{new string(update.Offer.Version.Where(ch => !Path.GetInvalidFileNameChars().Contains(ch)).ToArray())}");
 
     /// <summary>

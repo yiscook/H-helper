@@ -1,7 +1,7 @@
 using System.IO;
-using System.Text;
 using HHelper.Core;
 using HHelper.Modes;
+using HHelper.Services;
 
 namespace HHelper;
 
@@ -9,14 +9,20 @@ namespace HHelper;
 public static class FanCommand
 {
     /// <summary>返回 false 表示参数不认识、没有下发或没有完全成功, 原因在输出文件里。</summary>
-    public static bool Run(string[] args)
+    public static bool Run(string[] args, HHelperHost host)
     {
         var index = Array.IndexOf(args, "--fan-level");
         var name = index + 1 < args.Length && !args[index + 1].StartsWith("--") ? args[index + 1] : string.Empty;
         var output = index + 2 < args.Length && !args[index + 2].StartsWith("--") ? args[index + 2] : Path.Combine(AppContext.BaseDirectory, "fan-level.txt");
         var lines = new List<string>();
         var succeeded = false;
-        using var monitor = new HardwareMonitor();
+        host.Events += message =>
+        {
+            if (message.Record is { } step)
+                lines.Add("  " + CommandReport.StepLine(step));
+            else if (message.Kind == OpEventKind.Notice)
+                lines.Add("  " + message.Text);
+        };
         try
         {
             var level = Parse(name);
@@ -26,14 +32,13 @@ public static class FanCommand
             lines.Add($"  设置前: 固件{Bios.ReadFirmwareMode()?.Name() ?? "性能模式读取不到"}, EC 选中的智能风扇表 {TableText(Bios.ReadFanTable())}");
             if (effective is { } fan)
                 lines.Add($"  将下发: 智能风扇表 0x{fan.Table():X2}{(fan != level ? $" (适配器功率 {watts} W)" : string.Empty)}; 固件处于 HUNTER 模式时才下发");
-            var modes = new ModeController(monitor, App.Config);
-            ActionGate.StepRaised += step => lines.Add($"  [{step.StateText}] {step.Title}" + (string.IsNullOrEmpty(step.Detail) || step.Detail == step.Title ? string.Empty : $"  ← {step.Detail}"));
-            modes.Notice += text => lines.Add("  " + text);
-            var result = modes.SetCustomFanAsync(level).GetAwaiter().GetResult();
-            var note = result.FirmwareNote is null ? string.Empty : "  (" + result.FirmwareNote + ")";
-            var failed = result.FailedSteps is { Count: > 0 } steps ? "  没有成功的步骤: " + string.Join("、", steps) : string.Empty;
-            lines.Add($"  结果: {result.Outcome switch { ApplyOutcome.Applied => "已设置", ApplyOutcome.DryRun => "演练完成, 未写入", _ => "没有完全成功" }}{note}{failed}");
-            succeeded = result.Outcome is ApplyOutcome.Applied or ApplyOutcome.DryRun;
+            var result = host.Tiers.SetCustomFanAsync(level).GetAwaiter().GetResult();
+            if (result.Outcome == Outcome.Failed && result.Details.Count == 0)
+                throw new InvalidOperationException(result.Message);
+            var note = result.Notes.FirstOrDefault() is { } firmwareNote ? "  (" + firmwareNote + ")" : string.Empty;
+            var failed = result.Details.Count > 0 ? "  没有成功的步骤: " + string.Join("、", result.Details) : string.Empty;
+            lines.Add($"  结果: {result.Outcome switch { Outcome.Done => "已设置", Outcome.DryRun => "演练完成, 未写入", _ => "没有完全成功" }}{note}{failed}");
+            succeeded = result.Outcome is Outcome.Done or Outcome.DryRun;
             if (!ActionGate.DryRun)
                 lines.Add($"  设置后: EC 选中的智能风扇表 {TableText(Bios.ReadFanTable())}");
         }

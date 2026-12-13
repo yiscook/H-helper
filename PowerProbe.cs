@@ -198,7 +198,9 @@ public static class PowerProbe
         {
             try
             {
-                PowerSettings.Restore(value.Def, value.Ac, value.Dc);
+                var step = PowerSettings.Restore(value.Def, value.Ac, value.Dc);
+                if (!step.Ok)
+                    throw new InvalidOperationException(step.Detail);
                 var after = PowerSettings.Read(value.Def);
                 var ok = after.Ac == value.Ac && after.Dc == value.Dc;
                 restored &= ok;

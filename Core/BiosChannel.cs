@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace HHelper.Core;
 
 /// <summary>BIOS 方法的一次调用结果。Status 是 BIOS 返回的状态字节(0 成功), Data 是完整结果缓冲: 偏移 0 为状态字节, 数据从偏移 1 开始。</summary>
-public sealed record BiosResult(byte Status, byte[] Data)
+internal sealed record BiosResult(byte Status, byte[] Data)
 {
     public bool Ok => Status == 0;
 
@@ -66,20 +66,6 @@ internal static class BiosChannel
 
     /// <summary>最近一次打开数据块失败的原因。</summary>
     public static string? UnavailableReason { get; private set; }
-
-    /// <summary>执行一次 BIOS 方法。BIOS 返回非 0 状态时结果对象的 Ok 为 false, 不抛异常。</summary>
-    public static async Task<BiosResult> ExecuteAsync(byte mfid, byte sfid, ReadOnlyMemory<byte> args, CancellationToken cancellation)
-    {
-        await Gate.WaitAsync(cancellation).ConfigureAwait(false);
-        try
-        {
-            return Execute(mfid, sfid, args.Span);
-        }
-        finally
-        {
-            Gate.Release();
-        }
-    }
 
     public static BiosResult Execute(byte mfid, byte sfid, ReadOnlySpan<byte> args)
     {

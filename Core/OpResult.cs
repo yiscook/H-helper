@@ -1,6 +1,4 @@
-using HHelper.Core;
-
-namespace HHelper.Services;
+namespace HHelper.Core;
 
 /// <summary>一次操作的结局。</summary>
 public enum Outcome
@@ -22,13 +20,18 @@ public record OpResult
 {
     public required Outcome Outcome { get; init; }
     public required string Message { get; init; }
+
+    /// <summary>没有成功的部分, 一条一项。</summary>
     public IReadOnlyList<string> Details { get; init; } = Array.Empty<string>();
+
+    /// <summary>需要使用者知道的补充说明, 例如固件的性能模式为什么没有切换。Message 里已经带着同样的内容, 这一条是留着给要单独取用的调用方的。</summary>
+    public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
 
     /// <summary>没有留下没做成的部分: 完成、演练与跳过都算。</summary>
     public bool Ok => Outcome is not (Outcome.Partial or Outcome.Failed);
 
-    public static OpResult Of(Outcome outcome, string message, IReadOnlyList<string>? details = null)
-        => new() { Outcome = outcome, Message = message, Details = details ?? Array.Empty<string>() };
+    public static OpResult Of(Outcome outcome, string message, IReadOnlyList<string>? details = null, IReadOnlyList<string>? notes = null)
+        => new() { Outcome = outcome, Message = message, Details = details ?? Array.Empty<string>(), Notes = notes ?? Array.Empty<string>() };
 }
 
 /// <summary>带一项数据的操作结果。</summary>
@@ -36,8 +39,8 @@ public sealed record OpResult<T> : OpResult
 {
     public T? Value { get; init; }
 
-    public static OpResult<T> With(Outcome outcome, string message, T? value, IReadOnlyList<string>? details = null)
-        => new() { Outcome = outcome, Message = message, Value = value, Details = details ?? Array.Empty<string>() };
+    public static OpResult<T> With(Outcome outcome, string message, T? value, IReadOnlyList<string>? details = null, IReadOnlyList<string>? notes = null)
+        => new() { Outcome = outcome, Message = message, Value = value, Details = details ?? Array.Empty<string>(), Notes = notes ?? Array.Empty<string>() };
 }
 
 /// <summary>过程消息的种类。</summary>
@@ -47,12 +50,18 @@ public enum OpEventKind
     Step,
     /// <summary>进行到哪了。</summary>
     Progress,
-    /// <summary>需要使用者知道的事。</summary>
+    /// <summary>操作流程中需要使用者知道的事。</summary>
     Notice,
+    /// <summary>底层接口自己的提示, 例如读数库的状态变化; 不属于哪一次操作。</summary>
+    Diagnostic,
 }
 
-/// <summary>后端在操作过程中发出的一条消息。写步骤带着它的结局。</summary>
-public sealed record OpEvent(OpEventKind Kind, string Text, StepState? Step = null);
+/// <summary>后端在操作过程中发出的一条消息。写步骤带着它的执行记录。</summary>
+public sealed record OpEvent(OpEventKind Kind, string Text, ActionStep? Record = null)
+{
+    /// <summary>写步骤的结局; 不是写步骤时为 null。</summary>
+    public StepState? Step => Record?.State;
+}
 
 /// <summary>把一个写步骤的执行记录转成文字与结果。</summary>
 internal static class StepResults

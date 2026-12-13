@@ -15,9 +15,6 @@ public sealed class SettingsService(AppConfig config)
             : OpResult.Of(Outcome.Failed, $"设置没有保存到配置文件: {config.SaveError}");
     }
 
-    /// <summary>保存已经改过的配置; 对话框直接改了配置对象之后用。</summary>
-    public OpResult Save() => Update(_ => { });
-
     /// <summary>开机自启写的是当前用户的启动项。</summary>
     public bool AutoStart => Startup.IsEnabled();
 

@@ -10,7 +10,7 @@ using Microsoft.Win32;
 namespace HHelper.Core;
 
 /// <summary>检查请求里要用的机型信息。</summary>
-public sealed record MachineInfo(string Product, string Sku, string? SerialNumber, string? DiskModel)
+public sealed record MachineInfo(string Product, string Sku, string? SerialNumber, string? DiskModel, string? DiskFirmware)
 {
     /// <summary>设备标识: 序列号的 SHA-256, 小写十六进制。读不到序列号时为空串。</summary>
     public string Udid => SerialNumber is { Length: > 0 } serial ? Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(serial))) : string.Empty;
@@ -18,12 +18,38 @@ public sealed record MachineInfo(string Product, string Sku, string? SerialNumbe
     public static MachineInfo Read()
     {
         using var firmware = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS");
+        var disk = InternalDisk();
         return new MachineInfo(
             firmware?.GetValue("SystemProductName") as string ?? string.Empty,
             firmware?.GetValue("SystemSKU") as string ?? string.Empty,
             Query("SELECT SerialNumber FROM Win32_BIOS", item => item["SerialNumber"] as string),
-            // 内置硬盘的型号; 外接盘排在后面, 不取
-            Query("SELECT Model, InterfaceType FROM Win32_DiskDrive", item => item["InterfaceType"] as string == "USB" ? null : item["Model"] as string));
+            disk.Model,
+            disk.Firmware);
+    }
+
+    /// <summary>
+    /// 给读不到比较依据的固件补上显示用的版本。固态硬盘的固件版本与管家驱动页显示的是同一个值,
+    /// 但管家在请求里报的是另一个版本号, 所以这里只用来显示, 不参与比较。
+    /// </summary>
+    public IReadOnlyList<DriverState> WithDisplayVersions(IReadOnlyList<DriverState> states) =>
+        DiskFirmware is { Length: > 0 } firmware
+            ? states.Select(state => state.Entry.Package == "SSD" && state.Version.Length == 0 ? state with { DisplayVersion = firmware } : state).ToList()
+            : states;
+
+    /// <summary>内置硬盘的型号与固件版本; 外接盘排在后面, 不取。</summary>
+    private static (string? Model, string? Firmware) InternalDisk()
+    {
+        using var searcher = new ManagementObjectSearcher("SELECT Model, FirmwareRevision, InterfaceType FROM Win32_DiskDrive");
+        using var results = searcher.Get();
+        foreach (ManagementObject item in results)
+        {
+            using (item)
+            {
+                if (item["InterfaceType"] as string != "USB" && item["Model"] as string is { } model)
+                    return (model.Trim(), (item["FirmwareRevision"] as string)?.Trim());
+            }
+        }
+        return (null, null);
     }
 
     private static string? Query(string select, Func<ManagementObject, string?> pick)

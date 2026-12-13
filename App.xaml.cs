@@ -179,6 +179,8 @@ public partial class App : Application
                     try
                     {
                         var report = new List<string>();
+                        if (ArgumentAfter(args, "--tab") == "drivers")
+                            _window.ShowDriverPage();
                         if (demo)
                             await _window.RunDemoAsync();
                         if (demo && App.Latest is { })
@@ -206,6 +208,8 @@ public partial class App : Application
                 _window.HideToTray();
                 _tray.SetTooltip("H-Helper 已在后台运行, 单击图标打开");
             }
+            if (ArgumentAfter(args, "--tab") == "drivers")
+                _window.ShowDriverPage();
         };
         _window.Show();
     }

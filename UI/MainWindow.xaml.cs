@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -36,10 +37,13 @@ public partial class MainWindow : Window
     private bool? _lastOnAc;
     private uint? _refreshBeforeBattery;
 
-    /// <summary>驱动更新卡片里的一行。固件没有安装按钮。</summary>
-    private sealed record DriverRow(DriverUpdate Update, TextBlock Status, Button? Install);
+    /// <summary>驱动更新页里的一行: 这一项的本机状态、版本文字、状态位。</summary>
+    private sealed record DriverRow(DriverState State, TextBlock Version, Border Status);
 
     private readonly List<DriverRow> _driverRows = new();
+    private IReadOnlyList<DriverState> _driverStates = Array.Empty<DriverState>();
+    /// <summary>最近一次向更新服务器查到的结果; 没查过时为 null。</summary>
+    private DriverCheckResult? _driverCheck;
     /// <summary>驱动的检查、下载或安装正在进行。</summary>
     private bool _driverBusy;
     /// <summary>这次运行里装过要重启才生效的驱动。</summary>
@@ -153,6 +157,7 @@ public partial class MainWindow : Window
         if (TimerResolution.Current100Ns() is { } resolution && resolution < TimerResolution.Default100Ns)
             AppendLog(TimerResolution.Describe());
 
+        _ = LoadDriverStatesAsync();
         TierSummary.Text = "正在读取电脑当前的性能状态…";
         BuildRefreshButtons();
         UpdatePrivilegeBadge();
@@ -240,17 +245,19 @@ public partial class MainWindow : Window
         await ApplyTierAsync(PerformanceTier.Balanced);
         if (_latest is { } snapshot)
             await App.GpuModes.SwitchAsync(GpuMode.Hybrid, snapshot);
-        // 驱动更新卡片用编的数据渲染一遍: 演示不联网
-        var entries = DriverCatalog.All.GroupBy(entry => entry.Id).ToDictionary(group => group.Key, group => group.First());
-        RenderDrivers(new DriverCheckResult(
-            new[]
-            {
-                new DriverUpdate(new DriverState(entries[16], true, "23.40.0.2"), new DriverOffer(16, "23.140.0.5", "664841", new Uri("https://update.hihonorcdn.com/TDS/data/files/p4/s155/G96/g0/v664841/f1/full/"), "update.hihonorcdn.com")),
-                new DriverUpdate(new DriverState(entries[23], true, "1.15"), new DriverOffer(23, "1.16", "1", new Uri("https://example.invalid/full/"), string.Empty)),
-                new DriverUpdate(new DriverState(entries[39], true, string.Empty), new DriverOffer(39, "1.0.0.10", "2", new Uri("https://example.invalid/full/"), string.Empty)),
-            },
-            new[] { new DriverState(entries[27], true, string.Empty) },
-            Array.Empty<DriverOffer>()));
+        // 驱动更新页用本机的真实版本加编的查询结果渲染一遍: 演示不联网
+        if (await System.Threading.Tasks.Task.Run(ReadLocalDrivers) is var (demoStates, _))
+        {
+            RenderDriverList(demoStates, new DriverCheckResult(
+                new[]
+                {
+                    new DriverUpdate(demoStates.First(state => state.Entry.Id == 16), new DriverOffer(16, "23.150.0.1", "900001", new Uri("https://update.hihonorcdn.com/TDS/data/files/p4/s155/G96/g0/v664841/f1/full/"), "update.hihonorcdn.com")),
+                    new DriverUpdate(demoStates.First(state => state.Entry.Id == 23), new DriverOffer(23, "1.16", "1", new Uri("https://example.invalid/full/"), string.Empty)),
+                    new DriverUpdate(demoStates.First(state => state.Entry.Id == 39), new DriverOffer(39, "1.0.0.10", "2", new Uri("https://example.invalid/full/"), string.Empty)),
+                },
+                new[] { demoStates.First(state => state.Entry.Id == 27) },
+                Array.Empty<DriverOffer>()));
+        }
         AppendLog("演示: 以上为演练模式下的一次完整操作");
     }
 
@@ -1053,7 +1060,7 @@ SaveConfig();
             AppendLog("提权被取消或失败; 未提权时读不到 CPU 封装功耗");
     }
 
-    // ---- 驱动更新 ----
+    // ---- 驱动更新页 ----
 
     private async void DriverCheck_Click(object sender, RoutedEventArgs e) => await CheckDriversAsync();
 
@@ -1065,7 +1072,45 @@ SaveConfig();
         SaveConfig();
     }
 
-    /// <summary>向更新服务器查一遍, 刷新驱动更新卡片。</summary>
+    /// <summary>切换面板的两页: 性能设置, 或驱动更新。</summary>
+    private void ShowPage(bool drivers)
+    {
+        PerformanceTab.IsChecked = !drivers;
+        DriverTab.IsChecked = drivers;
+        PerformancePage.Visibility = drivers ? Visibility.Collapsed : Visibility.Visible;
+        DriverPage.Visibility = drivers ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    public void ShowDriverPage() => ShowPage(true);
+
+    private void Tab_Click(object sender, RoutedEventArgs e) => ShowPage(ReferenceEquals(sender, DriverTab));
+
+    private void DriverBadge_Click(object sender, MouseButtonEventArgs e) => ShowDriverPage();
+
+    /// <summary>本机每一项驱动的状态, 不联网。固态硬盘的固件版本只用来显示。</summary>
+    private static (IReadOnlyList<DriverState> States, MachineInfo Machine) ReadLocalDrivers()
+    {
+        var machine = MachineInfo.Read();
+        return (machine.WithDisplayVersions(DriverStateReader.Read()), machine);
+    }
+
+    /// <summary>面板启动后先列出本机每一项的版本, 这时不联网; 查过服务器之后再标出哪些可更新。</summary>
+    private async Task LoadDriverStatesAsync()
+    {
+        try
+        {
+            var (states, _) = await System.Threading.Tasks.Task.Run(ReadLocalDrivers);
+            _driverStates = states;
+            if (_driverCheck is null && !_driverBusy)
+                RenderDriverList(states, null);
+        }
+        catch (Exception e)
+        {
+            AppendLog("读取本机驱动状态失败: " + e.Message);
+        }
+    }
+
+    /// <summary>向更新服务器查一遍, 刷新驱动更新页。</summary>
     private async Task CheckDriversAsync()
     {
         if (_driverBusy)
@@ -1075,9 +1120,15 @@ SaveConfig();
         DriverSummary.Text = "正在检查…";
         try
         {
-            var result = await System.Threading.Tasks.Task.Run(() => DriverUpdateCheck.RunAsync(DriverStateReader.Read(), MachineInfo.Read()).GetAwaiter().GetResult());
+            var (states, result) = await System.Threading.Tasks.Task.Run(() =>
+            {
+                var (local, machine) = ReadLocalDrivers();
+                return (local, DriverUpdateCheck.RunAsync(local, machine).GetAwaiter().GetResult());
+            });
+            _driverStates = states;
+            _driverCheck = result;
             AppendLog($"驱动检查: 服务器有 {result.Offered.Count} 项, 可更新 {result.Updates.Count} 项");
-            RenderDrivers(result);
+            RenderDriverList(states, result);
         }
         catch (Exception e)
         {
@@ -1092,54 +1143,122 @@ SaveConfig();
         }
     }
 
-    private void RenderDrivers(DriverCheckResult result)
+    /// <summary>
+    /// 列出本机在位的每一项。还没有查询结果时状态都是“未检查”; 有结果时, 有新版本的项给出「更新」按钮,
+    /// 没有可装的新版本的项标“已更新”。
+    /// </summary>
+    private void RenderDriverList(IReadOnlyList<DriverState> states, DriverCheckResult? result)
     {
         DriverListPanel.Children.Clear();
         _driverRows.Clear();
         var mono = (FontFamily)FindResource("MonoFont");
-        foreach (var update in result.Updates)
+        var accent = (Brush)FindResource("Accent");
+        var muted = (Brush)FindResource("Muted");
+        var blue = (Brush)FindResource("Blue");
+        var iconBrush = new SolidColorBrush(Color.FromRgb(0x1C, 0x2A, 0x4A));
+        var separatorBrush = new SolidColorBrush(Color.FromRgb(0x1E, 0x27, 0x3C));
+        var updates = result?.Updates.ToDictionary(update => update.State.Entry.Id) ?? new Dictionary<int, DriverUpdate>();
+        var unreadable = result?.Unreadable.Select(state => state.Entry.Id).ToHashSet() ?? new HashSet<int>();
+
+        for (var index = 0; index < states.Count; index++)
         {
-            // 固件的更新包怎么安装没有确认过, 这里只提示
-            var firmware = update.State.Entry.Kind == DriverKind.Firmware;
-            var status = new TextBlock
-            {
-                Text = VersionText(update) + (firmware ? "  固件, 需用官方工具" : string.Empty),
-                FontFamily = mono, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center,
-            };
-            var row = new Grid { Margin = new Thickness(2, 4, 0, 0) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+            var state = states[index];
+            updates.TryGetValue(state.Entry.Id, out var update);
+            var firmware = state.Entry.Kind == DriverKind.Firmware;
+
+            var row = new Grid { Height = 36, ToolTip = state.Entry.Package };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var name = new TextBlock { Text = update.State.Entry.Label, VerticalAlignment = VerticalAlignment.Center };
-            Button? install = null;
-            if (!firmware)
+
+            var icon = new Border
             {
-                install = new Button { Content = "更新", Height = 26, Padding = new Thickness(12, 0, 12, 0), FontSize = 12, Margin = new Thickness(12, 0, 0, 0), Tag = update };
-                install.Click += DriverUpdate_Click;
+                Width = 26, Height = 26, CornerRadius = new CornerRadius(7), Background = iconBrush, VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = state.Entry.Short, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = blue,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+            var name = new TextBlock { Text = state.Entry.Label, VerticalAlignment = VerticalAlignment.Center };
+            var version = new TextBlock { FontFamily = mono, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
+            if (update is not null)
+            {
+                version.Inlines.Add(new Run(state.Version.Length > 0 ? state.Version : "未安装"));
+                version.Inlines.Add(new Run(" → "));
+                version.Inlines.Add(new Run(update.Offer.Version) { Foreground = (Brush)FindResource("Warn") });
             }
-            Grid.SetColumn(status, 1);
-            row.Children.Add(name);
-            row.Children.Add(status);
-            if (install is not null)
+            else if (state.DisplayVersion.Length > 0)
             {
-                Grid.SetColumn(install, 2);
-                row.Children.Add(install);
+                version.Text = state.DisplayVersion;
+                version.Foreground = muted;
+            }
+            else
+            {
+                version.Text = "读不到";
+                version.Foreground = muted;
+            }
+
+            // 状态位: 换成按钮或文字时只替换这个容器的内容
+            var slot = new Border { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 4, 0) };
+            FrameworkElement status;
+            if (update is not null && !firmware)
+            {
+                var button = new Button { Content = "更新", Height = 26, Padding = new Thickness(12, 0, 12, 0), FontSize = 12, Tag = update };
+                button.Click += DriverUpdate_Click;
+                status = button;
+            }
+            else if (update is not null)
+            {
+                // 固件的更新包怎么安装没有确认过, 这里只提示
+                status = new TextBlock { Text = "固件, 需用官方工具", FontSize = 12, Foreground = (Brush)FindResource("Warn"), VerticalAlignment = VerticalAlignment.Center };
+            }
+            else if (result is null)
+            {
+                status = new TextBlock { Text = "未检查", FontSize = 12.5, Foreground = muted, VerticalAlignment = VerticalAlignment.Center };
+            }
+            else if (unreadable.Contains(state.Entry.Id) || (firmware && state.Version.Length == 0))
+            {
+                status = new TextBlock { Text = "未比较", FontSize = 12.5, Foreground = muted, VerticalAlignment = VerticalAlignment.Center, ToolTip = "本机读不到这一项的当前版本, 没法判断有没有新版本" };
+            }
+            else
+            {
+                status = new TextBlock { Text = "已更新", FontSize = 12.5, Foreground = accent, VerticalAlignment = VerticalAlignment.Center };
+            }
+            slot.Child = status;
+
+            Grid.SetColumn(name, 1);
+            Grid.SetColumn(version, 2);
+            Grid.SetColumn(slot, 3);
+            row.Children.Add(icon);
+            row.Children.Add(name);
+            row.Children.Add(version);
+            row.Children.Add(slot);
+            if (index < states.Count - 1)
+            {
+                var line = new Border { Height = 1, Background = separatorBrush, VerticalAlignment = VerticalAlignment.Bottom };
+                Grid.SetColumnSpan(line, 4);
+                row.Children.Add(line);
             }
             DriverListPanel.Children.Add(row);
-            _driverRows.Add(new DriverRow(update, status, install));
+            _driverRows.Add(new DriverRow(state, version, slot));
         }
-        DriverSummary.Text = result.Updates.Count == 0 ? $"没有可更新的 {DateTime.Now:HH:mm}" : $"{result.Updates.Count} 项可更新";
-        DriverSummary.Foreground = (Brush)FindResource(result.Updates.Count == 0 ? "Muted" : "Warn");
+
+        var count = result?.Updates.Count ?? 0;
+        // 没有查询结果时不动摘要: 列表里每一项已经写着“未检查”, 标题行保留“稍后自动检查”或“未检查”
+        if (result is not null)
+            DriverSummary.Text = $"共 {states.Count} 项, {(count > 0 ? $"{count} 项可更新" : "没有可更新的")}";
+        DriverSummary.Foreground = (Brush)FindResource(count > 0 ? "Warn" : "Muted");
+        DriverBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        DriverBadgeText.Text = $"{count} 项驱动可更新";
         if (_driverRebootPending)
             ShowDriverHint("有驱动要重启后生效", danger: false, warning: true);
-        else if (result.Unreadable.Count > 0)
-            ShowDriverHint(string.Join("、", result.Unreadable.Select(state => state.Entry.Label)) + ": 服务器有包, 本机读不到版本", danger: false, warning: false);
+        else if (result is { Unreadable.Count: > 0 })
+            ShowDriverHint("未比较(服务器有包): " + string.Join("、", result.Unreadable.Select(state => state.Entry.Label)), danger: false);
         else
             DriverHint.Visibility = Visibility.Collapsed;
     }
-
-    private static string VersionText(DriverUpdate update) =>
-        $"{(update.State.Version.Length > 0 ? update.State.Version : "未安装")} → {update.Offer.Version}";
 
     private void ShowDriverHint(string text, bool danger, bool warning = false)
     {
@@ -1152,6 +1271,7 @@ SaveConfig();
     {
         if (_driverBusy || sender is not Button { Tag: DriverUpdate update } button)
             return;
+        var row = _driverRows.FirstOrDefault(item => item.State.Entry.Id == update.State.Entry.Id);
         _driverBusy = true;
         DriverCheckButton.IsEnabled = false;
         var refresh = false;
@@ -1181,6 +1301,11 @@ SaveConfig();
         }
         finally
         {
+            if (row is not null)
+            {
+                button.Content = "更新";
+                button.IsEnabled = true;
+            }
             _driverBusy = false;
             DriverCheckButton.IsEnabled = true;
         }

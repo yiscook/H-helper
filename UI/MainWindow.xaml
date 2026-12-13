@@ -21,12 +21,24 @@
                     ToolTip="荣耀电脑管家的性能服务正在运行。它会在电源事件后重新下发自己的一套电源设置, 覆盖本工具下发的档位。请在任务管理器中结束 HnPerfPowerNexus.exe 与 HnPerformanceCenter.exe, 或与本工具二选一使用。">
               <TextBlock Style="{StaticResource BadgeText}" x:Name="ManagerText" Foreground="{StaticResource Danger}" Text="管家性能服务运行中" />
             </Border>
+            <Border Style="{StaticResource Badge}" x:Name="DriverBadge" Background="#4A3A1A" Visibility="Collapsed" Cursor="Hand"
+                    MouseLeftButtonDown="DriverBadge_Click" ToolTip="点击打开驱动更新页">
+              <TextBlock Style="{StaticResource BadgeText}" x:Name="DriverBadgeText" Foreground="{StaticResource Warn}" />
+            </Border>
           </StackPanel>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
             <Button Content="收起到托盘" Click="Minimize_Click" Height="28" Padding="12,0" FontSize="12" Margin="0,0,8,0" />
             <Button Content="退出" Click="Exit_Click" Height="28" Padding="14,0" FontSize="12" />
           </StackPanel>
         </Grid>
+
+        <!-- 页签: 性能设置 / 驱动更新 -->
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,12">
+          <ToggleButton x:Name="PerformanceTab" Style="{StaticResource SegmentSmall}" Width="120" Content="性能" IsChecked="True" Click="Tab_Click" Margin="0,0,8,0" />
+          <ToggleButton x:Name="DriverTab" Style="{StaticResource SegmentSmall}" Width="120" Content="驱动更新" Click="Tab_Click" />
+        </StackPanel>
+
+        <StackPanel x:Name="PerformancePage">
 
         <!-- 性能档位 -->
         <Border Style="{StaticResource Card}">
@@ -169,22 +181,6 @@
           </StackPanel>
         </Border>
 
-        <!-- 驱动更新 -->
-        <Border Style="{StaticResource Card}">
-          <StackPanel>
-            <Grid Margin="2,0,0,8">
-              <TextBlock Text="驱动更新" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center" />
-              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <TextBlock x:Name="DriverSummary" VerticalAlignment="Center" FontSize="12.5" Foreground="{StaticResource Muted}" Margin="0,0,12,0" />
-                <Button x:Name="DriverCheckButton" Content="检查更新" Click="DriverCheck_Click" Height="28" Padding="12,0" FontSize="12" />
-              </StackPanel>
-            </Grid>
-            <StackPanel x:Name="DriverListPanel" />
-            <TextBlock x:Name="DriverHint" Style="{StaticResource Hint}" Margin="2,4,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
-            <CheckBox x:Name="DriverAutoCheck" Content="启动后检查" Margin="2,6,0,0" Checked="DriverAutoCheck_Changed" Unchecked="DriverAutoCheck_Changed" />
-          </StackPanel>
-        </Border>
-
         <!-- 底部 -->
         <Grid Margin="4,2,2,0">
           <StackPanel Orientation="Horizontal">
@@ -198,6 +194,25 @@
             <Button x:Name="ElevateButton" Content="以管理员身份重启" Click="Elevate_Click" Height="30" Padding="14,0" FontSize="12.5" />
           </StackPanel>
         </Grid>
+
+        </StackPanel>
+
+        <!-- 驱动更新页: 在位的每一项一行, 名称、当前版本、状态 -->
+        <StackPanel x:Name="DriverPage" Visibility="Collapsed">
+          <Grid Margin="2,0,0,8">
+            <TextBlock Text="驱动更新" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+              <CheckBox x:Name="DriverAutoCheck" Content="启动后检查" Margin="0,0,16,0" VerticalAlignment="Center" Checked="DriverAutoCheck_Changed" Unchecked="DriverAutoCheck_Changed"
+                        ToolTip="面板启动后自动查一次驱动更新。请求里带设备序列号, 不想自动查就取消" />
+              <TextBlock x:Name="DriverSummary" VerticalAlignment="Center" FontSize="12.5" Foreground="{StaticResource Muted}" Margin="0,0,12,0" />
+              <Button x:Name="DriverCheckButton" Content="检查更新" Click="DriverCheck_Click" Height="28" Padding="12,0" FontSize="12" />
+            </StackPanel>
+          </Grid>
+          <Border Background="{StaticResource CardBrush}" CornerRadius="14" BorderBrush="{StaticResource Stroke}" BorderThickness="1" Padding="14,2,14,4">
+            <StackPanel x:Name="DriverListPanel" />
+          </Border>
+          <TextBlock x:Name="DriverHint" Style="{StaticResource Hint}" Margin="2,8,0,2" TextWrapping="Wrap" Visibility="Collapsed" />
+        </StackPanel>
       </StackPanel>
     </ScrollViewer>
   </Border>

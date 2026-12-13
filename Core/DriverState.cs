@@ -12,6 +12,9 @@ public sealed record PresentDevice(string InstanceId, string[] HardwareIds, stri
 /// <summary>一项驱动在本机上的状态。</summary>
 public sealed record DriverState(DriverEntry Entry, bool Present, string Version)
 {
+    /// <summary>驱动更新页上显示的版本。一般就是 Version; 固件的版本另有所指时由机型信息补上。</summary>
+    public string DisplayVersion { get; init; } = Version;
+
     /// <summary>请求里报给服务器的版本: 读不到时是 0。</summary>
     public string RequestVersion => Version.Length > 0 ? Version : "0";
 

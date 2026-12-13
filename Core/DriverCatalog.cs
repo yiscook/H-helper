@@ -22,6 +22,8 @@ public enum VersionSource
     Onekey,
     /// <summary>系统固件版本。</summary>
     Bios,
+    /// <summary>PD 控制器的固件版本, 走 BIOS 方法。</summary>
+    PdFirmware,
     /// <summary>没有读到版本的办法。</summary>
     None,
 }
@@ -68,7 +70,7 @@ public static class DriverCatalog
         new(27, "SSD 固件", "SSD", "SSD", DriverKind.Firmware, VersionSource.None),
         new(26, "热键驱动", "OSD", "OSD", DriverKind.App, VersionSource.Uninstall, SourceArg: "Osd"),
         new(39, "OneKey 驱动", "OK", "Onekey", DriverKind.App, VersionSource.Onekey, SourceArg: "1.0.0.09"),
-        new(45, "PD 固件", "PD", "PD", DriverKind.Firmware, VersionSource.None),
+        new(45, "PD 固件", "PD", "PD", DriverKind.Firmware, VersionSource.PdFirmware),
         new(52, "NFC 驱动", "NFC", "NFC", DriverKind.Device, VersionSource.Device, @"ACPI\VEN_NTAG&DEV_0001"),
         new(51, "触控板固件", "TP", "BetterlifeTouchPad", DriverKind.Firmware, VersionSource.Uninstall, @"HID\VID_347D", SourceArg: "TouchPad"),
         new(51, "触控板固件", "TP", "FocalTouchPad", DriverKind.Firmware, VersionSource.Uninstall, @"HID\VID_2808", SourceArg: "TouchPad"),

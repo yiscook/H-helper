@@ -121,6 +121,7 @@ public static class DriverStateReader
         VersionSource.Uninstall => ReadValue(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\" + entry.SourceArg, "DisplayVersion"),
         VersionSource.Onekey => ReadValue(@"SOFTWARE\Wow6432Node\Onekey", "OneKeyVersion", entry.SourceArg),
         VersionSource.Bios => ReadValue(@"HARDWARE\DESCRIPTION\System\BIOS", "BIOSVersion"),
+        VersionSource.PdFirmware => Bios.PdFirmwareVersion(),
         _ => string.Empty,
     };
 

@@ -1196,7 +1196,7 @@ SaveConfig();
             }
             else
             {
-                version.Text = "读不到";
+                version.Text = "—";
                 version.Foreground = muted;
             }
 
@@ -1218,7 +1218,7 @@ SaveConfig();
             {
                 status = new TextBlock { Text = "未检查", FontSize = 12.5, Foreground = muted, VerticalAlignment = VerticalAlignment.Center };
             }
-            else if (unreadable.Contains(state.Entry.Id) || (firmware && state.Version.Length == 0))
+            else if (unreadable.Contains(state.Entry.Id))
             {
                 status = new TextBlock { Text = "未比较", FontSize = 12.5, Foreground = muted, VerticalAlignment = VerticalAlignment.Center, ToolTip = "本机读不到这一项的当前版本, 没法判断有没有新版本" };
             }

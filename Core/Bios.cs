@@ -183,6 +183,12 @@ public static class Bios
         return TryRead(out var r, MfidFan, 0x0A) && r.Data.Length >= 3 ? (r.Byte(1), r.Byte(2)) : null;
     }
 
+    /// <summary>PD 控制器的固件版本, 形如 1.16; 读不到时为空串。第三个参数取什么, 结果都一样。</summary>
+    public static string PdFirmwareVersion()
+    {
+        return TryRead(out var r, MfidGraphic, 0x0E, 1) && r.Data.Length >= 3 ? $"{r.Byte(1)}.{r.Byte(2)}" : string.Empty;
+    }
+
     /// <summary>固件当前的性能模式(GTUB); 读不到或不是三种模式之一时为 null。</summary>
     public static FirmwareMode? ReadFirmwareMode()
     {

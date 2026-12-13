@@ -5,6 +5,7 @@ using System.Windows;
 using HHelper.Config;
 using HHelper.Core;
 using HHelper.Modes;
+using HHelper.Services;
 using HHelper.Tray;
 using HHelper.UI;
 
@@ -22,16 +23,11 @@ public partial class App : Application
     private TrayIcon? _tray;
     private MainWindow? _window;
 
-    public static HardwareMonitor Monitor { get; private set; } = null!;
-
+    /// <summary>配置。命令行任务也只用得到它, 所以单独放着。</summary>
     public static AppConfig Config { get; private set; } = null!;
 
-    public static ModeController Modes { get; private set; } = null!;
-
-    public static GpuModeController GpuModes { get; private set; } = null!;
-
-    /// <summary>最近一次硬件快照。</summary>
-    public static HardwareSnapshot? Latest { get; private set; }
+    /// <summary>后端的入口。只有长驻运行 (面板与托盘) 时才有, 命令行任务里为 null。</summary>
+    public static HHelperHost? Host { get; private set; }
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -139,14 +135,7 @@ public partial class App : Application
             LogBook.Enabled = false;
         }
 
-        Monitor = new HardwareMonitor();
-        // 长驻实例才记下没有解除的频率锁定: 命令行任务结束时锁定是有意保留的
-        if (Monitor.Nvidia is { } nvidia)
-            nvidia.LockMarkerPath = Path.Combine(AppConfig.Folder, "clock-lock.txt");
-        Monitor.Updated += snapshot => Latest = snapshot;
-        Modes = new ModeController(Monitor, Config);
-        GpuModes = new GpuModeController();
-        Monitor.Start();
+        Host = HHelperHost.Start(Config);
 
         _tray = new TrayIcon();
         _tray.LeftClick += ToggleWindow;
@@ -190,7 +179,7 @@ public partial class App : Application
                             _window.ShowDriverPage();
                         if (demo)
                             await _window.RunDemoAsync();
-                        if (demo && App.Latest is { })
+                        if (demo && Host is { Latest: { } })
                         {
                             var folder = Path.GetDirectoryName(Path.GetFullPath(args[snapshotIndex + 1]))!;
                             var confirm = new ConfirmWindow("切换到 混合(独显在位, 内屏走核显)", new[] { "内屏显示输出 → 核显 (屏幕黑屏 1~2 秒)" }, new[] { "桌面与所有窗口将改由核显合成; 依赖独显直出的功能(如独显 G-SYNC)失效" });
@@ -292,11 +281,12 @@ public partial class App : Application
     {
         var items = new List<TrayMenuItem> { new("打开 H-Helper", 1) };
         // 没有下发过档位时, 勾选按硬件当前的状态识别, 与面板一致
-        var shown = Modes.CurrentTier ?? (Latest is { } latest && !latest.ModeSwitching && !Modes.Busy ? Modes.Detect(latest) : null);
+        var host = Host!;
+        var shown = host.Tiers.Current ?? (host.Latest is { } latest && !latest.ModeSwitching && !host.Tiers.Busy ? host.Tiers.Detect(latest) : null);
         var tiers = PerformanceModes.Defaults.Select(p => new TrayMenuItem(p.Name, 100 + (int)p.Tier, shown == p.Tier)).ToList();
         items.Add(new TrayMenuItem("性能档位", 2, false, tiers));
-        var fans = new List<TrayMenuItem> { new("自动", FanAutoCommand, Modes.CustomFan is null) };
-        fans.AddRange(Enum.GetValues<FanLevel>().Select(level => new TrayMenuItem(level.Name(), FanAutoCommand + 1 + (int)level, Modes.CustomFan == level)));
+        var fans = new List<TrayMenuItem> { new("自动", FanAutoCommand, host.Tiers.CustomFan is null) };
+        fans.AddRange(Enum.GetValues<FanLevel>().Select(level => new TrayMenuItem(level.Name(), FanAutoCommand + 1 + (int)level, host.Tiers.CustomFan == level)));
         items.Add(new TrayMenuItem("自定义风扇", 4, false, fans));
         items.Add(new TrayMenuItem("恢复自动(切到智能模式)", 3));
         items.Add(new TrayMenuItem("", 0));
@@ -314,17 +304,18 @@ public partial class App : Application
             case 3:
                 if (_window is { } window)
                     await window.RestoreAutomaticAsync();
-                else
-                    await Modes.RestoreAutomaticAsync();
                 break;
             case 9:
                 ExitApplication();
                 break;
         }
+        // 档位与风扇都走窗口的方法, 与在面板上点是同一条路径: 档位说明、滑条与按钮的选中状态都跟着变
+        if (_window is not { } panel)
+            return;
         if (id >= 100 && id < 110)
-            await Modes.ApplyAsync((PerformanceTier)(id - 100), battery: Latest?.Battery);
+            await panel.ApplyTierAsync((PerformanceTier)(id - 100));
         if (id >= FanAutoCommand && id <= FanAutoCommand + 1 + (int)FanLevel.Full)
-            await Modes.SetCustomFanAsync(id == FanAutoCommand ? null : (FanLevel)(id - FanAutoCommand - 1));
+            await panel.SetCustomFanAsync(id == FanAutoCommand ? null : (FanLevel)(id - FanAutoCommand - 1));
     }
 
     /// <summary>托盘菜单里“自定义风扇 → 自动”的命令号, 五个档位依次排在它后面。</summary>
@@ -335,9 +326,9 @@ public partial class App : Application
 
     public static void ExitApplication()
     {
-        var monitor = Monitor;
+        var host = Host;
         // 锁定频率写在驱动里, 本工具退出后不会自行解除
-        if (monitor is not null && !ActionGate.DryRun && monitor.Nvidia is { } nvidia)
+        if (host is not null && !ActionGate.DryRun && host.Monitor.Nvidia is { } nvidia)
         {
             if (nvidia.IsClockLocked)
                 nvidia.ResetLockedClocks();
@@ -349,7 +340,7 @@ public partial class App : Application
             app._tray?.Dispose();
             app._single?.ReleaseMutex();
         }
-        monitor?.Dispose();
+        host?.Dispose();
         Current.Shutdown();
     }
 
@@ -358,7 +349,7 @@ public partial class App : Application
         // 窗口直接关闭(没有收到托盘)时不经过 ExitApplication, 图标要在这里移除, 否则会留在托盘里直到鼠标划过
         if (Current is App app)
             app._tray?.Dispose();
-        Monitor?.Dispose();
+        Host?.Dispose();
         base.OnExit(e);
     }
 

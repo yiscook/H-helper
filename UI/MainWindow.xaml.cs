@@ -9,6 +9,7 @@ using System.Windows.Threading;
 using HHelper.Config;
 using HHelper.Core;
 using HHelper.Modes;
+using HHelper.Services;
 using HHelper.Tray;
 
 namespace HHelper.UI;
@@ -25,7 +26,6 @@ public partial class MainWindow : Window
     /// <summary>日志行的文本。面板不显示日志; 界面快照不写日志文件, 只能从这里取。</summary>
     private readonly List<string> _log = new();
     private readonly DispatcherTimer _sliderDebounce;
-    private readonly DispatcherTimer _gpuReturn;
     private HardwareSnapshot? _latest;
     private string? _firmware;
     private bool _syncingControls;
@@ -34,11 +34,6 @@ public partial class MainWindow : Window
     private string[] _managerProcesses = Array.Empty<string>();
     /// <summary>在途的管家进程查询; 读到结果后清空。</summary>
     private System.Threading.Tasks.Task<string[]>? _managerQuery;
-    private bool? _lastOnAc;
-    /// <summary>改用电池前内屏的刷新率; 只在持有 <see cref="_batteryRefreshQueue"/> 时读写。</summary>
-    private uint? _refreshBeforeBattery;
-    /// <summary>供电变化带来的刷新率切换排成一队, 同一时间只有一个在跑。</summary>
-    private readonly System.Threading.SemaphoreSlim _batteryRefreshQueue = new(1, 1);
 
     /// <summary>驱动更新页里的一行: 这一项的本机状态、版本文字、状态位。</summary>
     private sealed record DriverRow(DriverState State, TextBlock Version, Border Status);
@@ -51,13 +46,6 @@ public partial class MainWindow : Window
     private bool _driverBusy;
     /// <summary>这次运行里装过要重启才生效的驱动。</summary>
     private bool _driverRebootPending;
-
-    /// <summary>上一次快照里独显读不到; 由读不到变为读得到时, 需要把频率上限重新下发给驱动。</summary>
-    private bool _gpuMissing;
-    /// <summary>独显接回后重新下发频率上限的剩余次数。</summary>
-    private int _gpuReturnAttempts = GpuReturnAttempts;
-    /// <summary>独显接回后重新下发频率上限的总次数, 每次隔几秒。</summary>
-    private const int GpuReturnAttempts = 3;
 
     /// <summary>后台线程送来的最新快照; 后台线程只写, 界面的线程取走后清空。</summary>
     private HardwareSnapshot? _pendingSnapshot;
@@ -112,7 +100,7 @@ public partial class MainWindow : Window
             AppendLog(loadNote);
 
         _syncingControls = true;
-        AutoStartCheck.IsChecked = Startup.IsEnabled();
+        AutoStartCheck.IsChecked = App.Host!.Settings.AutoStart;
         RestoreTierCheck.IsChecked = App.Config.RestoreTierOnStart;
         ConfirmGpuCheck.IsChecked = App.Config.ConfirmGpuSwitch;
         BatteryRefreshCheck.IsChecked = App.Config.BatteryRefreshRate > 0;
@@ -124,20 +112,17 @@ public partial class MainWindow : Window
         BatteryTierBox.SelectedItem = PowerTierLabel(App.Config.BatteryTier);
         _syncingControls = false;
 
-        ActionGate.StepRaised += step =>
+        // 界面只经 host 做操作。后端的消息从后台线程来时, 由界面线程的定时器 (PumpHook) 取走: 独显被系统移除的途中,
+        // 从后台线程唤醒界面线程的调用要到移除结束才返回, 面板的采集线程会被它拖住
+        App.Host!.Events += message =>
         {
             if (Dispatcher.CheckAccess())
-                AppendStep(step);
+                OnBackendEvent(message);
             else
-                _pendingUi.Enqueue(() => AppendStep(step));
+                _pendingUi.Enqueue(() => OnBackendEvent(message));
         };
-        // 后台线程只把要界面做的事放下, 由界面线程的定时器 (PumpHook) 取走: 独显被系统移除的途中,
-        // 从后台线程唤醒界面线程的调用要到移除结束才返回, 面板的采集线程会被它拖住
-        App.Monitor.Updated += snapshot => Volatile.Write(ref _pendingSnapshot, snapshot);
-        App.Monitor.Log += text => _pendingUi.Enqueue(() => AppendLog(text));
-        App.Modes.Notice += text => _pendingUi.Enqueue(() => AppendLog(text));
-        App.GpuModes.Progress += text => _pendingUi.Enqueue(() => { _gpuProgress = text; AppendLog(text); });
-        foreach (var note in App.Monitor.StartupNotes)
+        App.Host.Monitor.Updated += snapshot => Volatile.Write(ref _pendingSnapshot, snapshot);
+        foreach (var note in App.Host.Monitor.StartupNotes)
             AppendLog(note);
         SourceInitialized += OnSourceInitialized;
         Closed += (_, _) => KillTimer(new System.Windows.Interop.WindowInteropHelper(this).Handle, PumpTimerId);
@@ -147,14 +132,6 @@ public partial class MainWindow : Window
         {
             _sliderDebounce.Stop();
             ApplyGpuLimits();
-        };
-
-        // 独显刚回到可访问状态时驱动还在初始化, 稍等再下发
-        _gpuReturn = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2500) };
-        _gpuReturn.Tick += (_, _) =>
-        {
-            _gpuReturn.Stop();
-            OnGpuReturned();
         };
 
         if (TimerResolution.Current100Ns() is { } resolution && resolution < TimerResolution.Default100Ns)
@@ -196,19 +173,23 @@ public partial class MainWindow : Window
     /// <summary>保存配置; 写不进去时记进日志, 不影响已经下发的设置。</summary>
     private void SaveConfig()
     {
-        if (!App.Config.Save())
-            AppendLog($"设置没有保存到配置文件: {App.Config.SaveError}");
+        var saved = App.Host!.Settings.Save();
+        if (!saved.Ok)
+            AppendLog(saved.Message);
     }
 
-    private void AppendStep(ActionStep step)
+    /// <summary>后端的一条消息到了界面线程: 记进日志; 显卡切换的进度同时留给显卡模式卡片显示。</summary>
+    private void OnBackendEvent(OpEvent message)
     {
-        var mark = step.State switch
+        if (message.Kind == OpEventKind.Progress)
+            _gpuProgress = message.Text;
+        var mark = message.Step switch
         {
             StepState.DryRun => "演练",
             StepState.Failed => "失败",
-            _ => "完成",
+            _ => "信息",
         };
-        AppendToLog(mark, step.Title + (string.IsNullOrEmpty(step.Detail) || step.Detail == step.Title ? string.Empty : $"  ← {step.Detail}"));
+        AppendToLog(mark, message.Text);
     }
 
     private void AppendToLog(string mark, string text)
@@ -247,9 +228,9 @@ public partial class MainWindow : Window
         await Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
         await ApplyTierAsync(PerformanceTier.Balanced);
         if (_latest is { } snapshot)
-            await App.GpuModes.SwitchAsync(GpuMode.Hybrid, snapshot);
+            await App.Host!.GpuModes.SwitchAsync(GpuMode.Hybrid, snapshot);
         // 驱动更新页用本机的真实版本加编的查询结果渲染一遍: 演示不联网
-        if (await System.Threading.Tasks.Task.Run(ReadLocalDrivers) is var (demoStates, _))
+        if ((await App.Host!.Drivers.ReadLocalAsync()).States is var demoStates)
         {
             DriverState? At(int id) => demoStates.FirstOrDefault(state => state.Entry.Id == id);
             var demoUpdates = new List<DriverUpdate>();
@@ -308,21 +289,14 @@ public partial class MainWindow : Window
 
     private void UpdatePrivilegeBadge()
     {
-        PrivilegeText.Text = App.Monitor.IsElevated ? "管理员" : "标准权限";
-        ElevateButton.Visibility = App.Monitor.IsElevated ? Visibility.Collapsed : Visibility.Visible;
+        PrivilegeText.Text = App.Host!.Monitor.IsElevated ? "管理员" : "标准权限";
+        ElevateButton.Visibility = App.Host!.Monitor.IsElevated ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void BuildRefreshButtons()
     {
-        List<uint> rates;
-        try
-        {
-            rates = Display.RefreshRates();
-        }
-        catch (InvalidOperationException)
-        {
-            rates = new List<uint>();
-        }
+        // 读不到内屏可选的刷新率时给出本机内屏的三档
+        IReadOnlyList<uint> rates = App.Host!.Display.RefreshRates();
         if (rates.Count == 0)
             rates = new List<uint> { 60, 120, 165 };
         RefreshPanel.Children.Clear();
@@ -344,32 +318,12 @@ public partial class MainWindow : Window
 
     private static string Watts(double? value) => value is { } w ? w.ToString("F1") : "--";
 
-    private static string OverlayName(PowerOverlay? overlay) => overlay switch
-    {
-        PowerOverlay.BetterBattery => "最佳能效",
-        PowerOverlay.BestPerformance => "最佳性能",
-        PowerOverlay.Balanced => "平衡",
-        _ => "--",
-    };
-
     private static string PanelName(DisplayAdapterVendor? vendor) => vendor switch
     {
         DisplayAdapterVendor.Nvidia => "独显",
         DisplayAdapterVendor.Intel => "核显",
         _ => "未知",
     };
-
-    private static string Safe(Func<string> action)
-    {
-        try
-        {
-            return action();
-        }
-        catch (Exception)
-        {
-            return "--";
-        }
-    }
 
     /// <summary>读不到独显时的原因, 按固件报告的连接状态区分。</summary>
     private static string GpuMissingText(HardwareSnapshot s) => s.Dgpu switch
@@ -386,7 +340,7 @@ public partial class MainWindow : Window
         _latest = s;
         if (_firmware is null || FirmwareText.Text == "BIOS --")
         {
-            _firmware = Safe(Bios.FirmwareVersion);
+            _firmware = App.Host!.FirmwareVersion() ?? "--";
             FirmwareText.Text = $"BIOS {_firmware}";
         }
         var fans = s.Fan0Rpm is null && s.Fan1Rpm is null ? "风扇 --" : $"风扇 {s.Fan0Rpm ?? 0} / {s.Fan1Rpm ?? 0} RPM";
@@ -397,10 +351,10 @@ public partial class MainWindow : Window
         BatteryLine.Text = s.Battery is { } battery
             ? $"电池    {battery.Percent:F0}%  ·  {(battery.OnAc ? "接适配器" : "电池供电")}{(battery.OnAc && s.AcWatts is > 0 ? $" ({s.AcWatts} W)" : string.Empty)}  ·  整机 {(battery.Discharging ? battery.SystemWatts.ToString("F1") : "--")} W  ·  续航 {(battery.RuntimeLeft is { } left ? $"{(int)left.TotalHours} 小时 {left.Minutes:00} 分" : "--")}"
             : "电池    --";
-        StateLine.Text = $"固件 {s.ModeText}{(s.ModeSwitching ? "(切换中)" : "")} · 独显 {s.DgpuText} · 滑块 {OverlayName(s.Overlay)} · 方案 {s.ActiveScheme ?? "--"} · 内屏 {PanelName(s.InternalPanelVendor)}";
+        StateLine.Text = $"固件 {s.ModeText}{(s.ModeSwitching ? "(切换中)" : "")} · 独显 {s.DgpuText} · 滑块 {TierService.OverlayName(s.Overlay)} · 方案 {s.ActiveScheme ?? "--"} · 内屏 {PanelName(s.InternalPanelVendor)}";
 
-        var detected = GpuModeController.Detect(s);
-        if (App.GpuModes.SwitchingTo is { } target)
+        var detected = GpuModeService.Detect(s);
+        if (App.Host!.GpuModes.SwitchingTo is { } target)
         {
             GpuModeText.Text = $"切换中: 正在切到{GpuSwitchPlan.Name(target)}";
             GpuHint.Text = _gpuProgress ?? "正在切换…";
@@ -429,14 +383,13 @@ public partial class MainWindow : Window
                     ? $"功耗墙 {n.EnforcedLimitWatts:F0} W (可调 {n.PowerLimitMinMilliwatts / 1000.0:F0}~{n.PowerLimitMaxMilliwatts / 1000.0:F0} W)"
                     : $"功耗墙 {n.EnforcedLimitWatts:F0} W, 由整机电源管理分配、不可调")
             : "独显不在位; 频率上限会在它重新在位后下发";
-        WatchGpuReturn(s);
         ChargeText.Text = s.Charge is { } charge ? $"当前阈值: 低于 {charge.Start}% 开始充, 到 {charge.Stop}% 停止" : "当前阈值: --";
         BatteryDetail.Text = s.Battery is { } b
             ? $"{b.RemainingMilliwattHours / 1000.0:F1} / {b.FullChargedMilliwattHours / 1000.0:F1} Wh · 健康度 {b.Health:F1}%"
             : string.Empty;
 
         SyncSelections(s, detected);
-        if (!_tierSummaryWritten && App.Modes.CurrentTier is null)
+        if (!_tierSummaryWritten && App.Host!.Tiers.Current is null)
             ShowInheritedTierSummary(s);
         RenderFan(s);
         // 列出进程的系统调用有时要等独显被移除结束才返回 (见过 160 秒), 所以放在线程池上, 同一时间最多一个在途,
@@ -459,13 +412,6 @@ public partial class MainWindow : Window
             _managerQuery = null;
         }
         ManagerBadge.Visibility = _managerProcesses.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (s.Battery is { OnAc: var onAc } && _lastOnAc is { } previous && previous != onAc)
-        {
-            ApplyBatteryRefresh(onAc);
-            _ = ApplyPowerTierAsync(onAc);
-        }
-        if (s.Battery is { } power)
-            _lastOnAc = power.OnAc;
         NoteExternalModeChange(s);
         _tray.SetTooltip($"H-Helper · {TierName()}\nCPU {Temp(s.CpuTemperature)}°C  4060 {(s.Nvidia is { } g ? g.PowerWatts.ToString("F1") + " W" : "不在位")}");
         // 同一个错误每秒都会出现在快照里, 只在内容变化时记一次
@@ -476,7 +422,7 @@ public partial class MainWindow : Window
 
     private string? _lastBiosError;
 
-    private string TierName() => (App.Modes.CurrentTier ?? _shownTier) is { } tier ? PerformanceModes.Default(tier).Name : "自动";
+    private string TierName() => (App.Host!.Tiers.Current ?? _shownTier) is { } tier ? PerformanceModes.Default(tier).Name : "自动";
 
     private const string NoAutoTier = "不自动";
 
@@ -496,21 +442,16 @@ public partial class MainWindow : Window
     {
         if (_syncingControls || AcTierBox.SelectedItem is not string ac || BatteryTierBox.SelectedItem is not string battery)
             return;
-        App.Config.AcTier = PowerTierFromLabel(ac);
-        App.Config.BatteryTier = PowerTierFromLabel(battery);
-SaveConfig();
+        var host = App.Host!;
+        var saved = host.Settings.Update(settings =>
+        {
+            settings.AcTier = PowerTierFromLabel(ac);
+            settings.BatteryTier = PowerTierFromLabel(battery);
+        });
+        if (!saved.Ok)
+            AppendLog(saved.Message);
         if (_latest?.Battery is { OnAc: var onAc })
-            await ApplyPowerTierAsync(onAc);
-    }
-
-    /// <summary>供电方式变化时切到该方式下设定的档位; 当前档位已经是它时不重复下发。</summary>
-    private async Task ApplyPowerTierAsync(bool onAc)
-    {
-        var tier = onAc ? App.Config.AcTier : App.Config.BatteryTier;
-        if (tier is not { } target || App.Modes.CurrentTier == target)
-            return;
-        AppendLog($"{(onAc ? "已接回适配器" : "已改为电池供电")}: 按设置切到「{PerformanceModes.Default(target).Name}」档");
-        await ApplyTierAsync(target);
+            await host.Tiers.ApplyForPowerAsync(onAc);
     }
 
     /// <summary>
@@ -519,27 +460,19 @@ SaveConfig();
     /// </summary>
     private void NoteExternalModeChange(HardwareSnapshot s)
     {
-        if (s.PerformanceMode is not { } actual || App.Modes.RequestedFirmware is not { } requested || requested == actual)
+        if (s.PerformanceMode is not { } actual || App.Host!.Tiers.RequestedFirmware is not { } requested || requested == actual)
         {
             _notifiedExternalMode = null;
             return;
         }
-        if (App.Modes.Busy || _notifiedExternalMode == actual)
+        if (App.Host!.Tiers.Busy || _notifiedExternalMode == actual)
             return;
         // 面板手里的读数可能采集于本工具自己切换之前, 提示前按固件当前的状态核对
-        FirmwareMode? live;
-        try
-        {
-            live = Bios.ReadFirmwareMode();
-        }
-        catch (Exception)
-        {
-            live = null;
-        }
-        if (live is not { } currentMode || currentMode == App.Modes.RequestedFirmware)
+        var live = App.Host!.CurrentFirmwareMode();
+        if (live is not { } currentMode || currentMode == App.Host!.Tiers.RequestedFirmware)
             return;
         _notifiedExternalMode = currentMode;
-        var tier = App.Modes.CurrentTier is { } current
+        var tier = App.Host!.Tiers.Current is { } current
             ? $"「{PerformanceModes.Default(current).Name}」档的固件部分已不生效, "
             : string.Empty;
         AppendLog($"固件性能模式变成了{currentMode.Name()}, 不是 H-Helper 切换的(Fn+P 或其它程序); {tier}点任一档位可重新应用");
@@ -559,8 +492,8 @@ SaveConfig();
     private void SyncSelections(HardwareSnapshot s, GpuMode? detected)
     {
         // 固件切换途中的读数还在旧档位与新档位之间, 不拿来识别
-        if (!s.ModeSwitching && !App.Modes.Busy)
-            _shownTier = App.Modes.Detect(s);
+        if (!s.ModeSwitching && !App.Host!.Tiers.Busy)
+            _shownTier = App.Host!.Tiers.Detect(s);
         foreach (var button in Descendants<ToggleButton>(Panel))
         {
             var tag = button.Tag?.ToString();
@@ -571,7 +504,7 @@ SaveConfig();
                 button.IsChecked = _shownTier == tier;
             else if (Enum.TryParse<GpuMode>(tag, out var mode))
                 // 切换进行中显示目标: 独显接回之后、内屏切过去之前, 硬件短暂处于混合模式
-                button.IsChecked = (App.GpuModes.SwitchingTo ?? detected) == mode;
+                button.IsChecked = (App.Host!.GpuModes.SwitchingTo ?? detected) == mode;
         }
     }
 
@@ -580,7 +513,7 @@ SaveConfig();
     {
         const string tail = "点任一档位就按那一档整档下发。";
         TierSummary.Text = _shownTier is { } tier
-            ? $"现在处于「{App.Modes.Resolve(tier).Name}」档的状态(不是 H-Helper 下发的)。{tail}"
+            ? $"现在处于「{App.Host!.Tiers.Resolve(tier).Name}」档的状态(不是 H-Helper 下发的)。{tail}"
             : s.PerformanceMode is { } mode
                 ? $"现在的状态不属于任何档位(固件{mode.Name()})。{tail}"
                 : "读不到固件的性能模式, 判断不了当前处于哪一档; 原因见日志";
@@ -592,24 +525,14 @@ SaveConfig();
     /// </summary>
     private void RenderFan(HardwareSnapshot s)
     {
-        var level = App.Modes.CustomFan;
-        var table = $"曲线表 {(s.FanTable is { } current ? $"0x{current:X2}" : "--")}";
+        var host = App.Host!;
+        var level = host.Tiers.CustomFan;
         _syncingControls = true;
         FanAutoButton.IsChecked = level is null;
         foreach (var button in FanLevelPanel.Children.OfType<ToggleButton>())
             button.IsChecked = level is not null && button.Tag as string == "Fan:" + level;
         _syncingControls = false;
-        if (level is not { } chosen)
-        {
-            FanHint.Text = $"不手动指定, 固件当前选中的是{table}" + (_managerProcesses.Length > 0 ? "; 荣耀电脑管家的智能风扇会按场景改写它" : string.Empty);
-            return;
-        }
-        var wanted = chosen.ForAdapter(s.AcWatts);
-        FanHint.Text = s.PerformanceMode != FirmwareMode.Hunter
-            ? $"已记住{chosen.Name()}, 进入 HUNTER 模式后下发; 固件当前选中的是{table}"
-            : s.FanTable == wanted.Table()
-                ? $"{wanted.Name()}({table})生效中"
-                : $"{wanted.Name()}已下发, 固件当前选中的是{table}, 与设置不一致";
+        FanHint.Text = host.Tiers.DescribeFan(s, _managerProcesses.Length > 0);
     }
 
     private async void FanLevel_Click(object sender, RoutedEventArgs e)
@@ -620,22 +543,14 @@ SaveConfig();
 
     private async void FanAuto_Click(object sender, RoutedEventArgs e) => await SetCustomFanAsync(null);
 
-    private async Task SetCustomFanAsync(FanLevel? level)
+    /// <summary>选手动风扇档位, 面板按钮与托盘菜单共用; 结果写进日志。</summary>
+    public async Task SetCustomFanAsync(FanLevel? level)
     {
-        ApplyResult result;
-        try
-        {
-            result = await App.Modes.SetCustomFanAsync(level);
-        }
-        catch (Exception e)
-        {
-            AppendLog($"自定义风扇没有设置成功: {e.Message}");
-            return;
-        }
-        if (result.Outcome == ApplyOutcome.Failed)
-            AppendLog($"自定义风扇没有完全成功: {string.Join("、", result.FailedSteps ?? Array.Empty<string>())}。详见日志");
-        if (result.FirmwareNote is { } note)
-            AppendLog($"自定义风扇: {note}");
+        var result = await App.Host!.Tiers.SetCustomFanAsync(level);
+        foreach (var note in result.Details)
+            AppendLog(note);
+        if (!result.Ok)
+            AppendLog(result.Message);
         if (_latest is { } snapshot)
             RenderFan(snapshot);
     }
@@ -668,56 +583,6 @@ SaveConfig();
         HideToTray();
     }
 
-    /// <summary>供电方式变化时按配置切换内屏刷新率: 改用电池后降档, 接回适配器后恢复降之前的值。</summary>
-    private void ApplyBatteryRefresh(bool onAc)
-    {
-        if (ActionGate.DryRun || App.Config.BatteryRefreshRate == 0)
-            return;
-        // 查显示配置有时要等驱动切换内屏的走线或移除显卡结束才返回, 所以放在线程池上做, 结果交回界面的线程记进日志。
-        // 供电抖动时几次变化排成一队: 并发时恢复的动作读不到下降前的值, 接回适配器后刷新率停在低档
-        _ = System.Threading.Tasks.Task.Run(async () =>
-        {
-            await _batteryRefreshQueue.WaitAsync();
-            try
-            {
-                SwitchRefreshForPower(onAc);
-            }
-            catch (Exception e)
-            {
-                _pendingUi.Enqueue(() => AppendLog($"刷新率自动切换失败: {e.Message}"));
-            }
-            finally
-            {
-                _batteryRefreshQueue.Release();
-            }
-        });
-    }
-
-    /// <summary>在持有 <see cref="_batteryRefreshQueue"/> 时调用: 下降前的值只在这里读写。</summary>
-    private void SwitchRefreshForPower(bool onAc)
-    {
-        // 排在前面的任务还在等显示接口时供电可能又变了; 现在的供电与这次变化对不上的不用再做, 后面有对应的任务
-        if (Battery.Read() is { OnAc: var now } && now != onAc)
-            return;
-        var current = Display.CurrentRefreshRate();
-        if (!onAc)
-        {
-            var before = current > 0 && current != App.Config.BatteryRefreshRate ? current : _refreshBeforeBattery;
-            var step = Display.SetRefreshRate(App.Config.BatteryRefreshRate);
-            _refreshBeforeBattery = before;
-            _pendingUi.Enqueue(() => AppendLog($"已改为电池供电: {StepText(step)}"));
-        }
-        else if (_refreshBeforeBattery is { } restore)
-        {
-            var step = Display.SetRefreshRate(restore);
-            // 没有恢复成功时保留下降前的值, 下次回到交流供电还会再试
-            if (step.Ok)
-                _refreshBeforeBattery = null;
-            _pendingUi.Enqueue(() => AppendLog($"已接回适配器: {StepText(step)}"));
-        }
-    }
-
-    private static string StepText(ActionStep step) => step.Ok ? step.Detail ?? step.Title : $"{step.Title} 未生效 ← {step.Detail}";
 
     private void Minimize_Click(object sender, RoutedEventArgs e) => HideToTray();
 
@@ -729,67 +594,33 @@ SaveConfig();
             await ApplyTierAsync(tier);
     }
 
-    private async Task ApplyTierAsync(PerformanceTier tier)
+    /// <summary>整档下发, 结果写进档位说明; 面板按钮、托盘菜单与供电变化时的自动切换共用。</summary>
+    public async Task ApplyTierAsync(PerformanceTier tier)
     {
-        var profile = App.Modes.Resolve(tier);
-        ApplyResult result;
-        try
+        var host = App.Host!;
+        var result = await host.Tiers.ApplyAsync(tier, _latest?.Battery);
+        if (result.Outcome == Outcome.Skipped)
         {
-            result = await App.Modes.ApplyAsync(tier, profile, _latest?.Battery);
-        }
-        catch (Exception e)
-        {
-            // 供电变化时的自动切档与启动恢复没有人在等结果, 失败必须记进日志
-            AppendLog($"「{profile.Name}」没有应用成功: {e.Message}");
-            ShowSummary($"「{profile.Name}」没有应用成功: {e.Message}。详见日志", (Brush)FindResource("Danger"));
+            AppendLog(result.Message);
             return;
         }
-        if (result.Outcome == ApplyOutcome.Ignored)
-        {
-            AppendLog("距上一次下发不到 1 秒, 这次没有执行; 稍后再点一次本档位");
-            return;
-        }
+        var profile = result.Value ?? host.Tiers.Resolve(tier);
         // 本档的频率上限已经下发(本档不限制时, 旧的锁定已被解除), 滑条跟着走; 独显不在位时滑条保留下发的目标值
         _syncingControls = true;
         ClockSlider.Value = ClockScale.ToPosition(profile.GpuClockMaxMhz);
         _syncingControls = false;
-        ShowTierResult(profile, result);
+        ShowSummary(result.Message, BrushFor(result.Outcome));
         if (_latest is { } snapshot)
-            SyncSelections(snapshot, GpuModeController.Detect(snapshot));
+            SyncSelections(snapshot, GpuModeService.Detect(snapshot));
     }
 
-    /// <summary>档位说明: 这档包含什么, 以及固件档位有没有切换成功。没有完全生效时用醒目的颜色。</summary>
-    private void ShowTierResult(TierProfile profile, ApplyResult result)
+    /// <summary>结局对应的颜色: 部分完成用提醒色, 失败用危险色, 其余沿用默认。</summary>
+    private Brush? BrushFor(Outcome outcome) => outcome switch
     {
-        var settings = $"电源滑块 {OverlayName(profile.Overlay)}, 能效偏好 {profile.Windows.EnergyPreference?.ToString() ?? "不控制"}, 风扇表 {(profile.FanTable is { } table ? $"0x{table:X2}" : "不控制")}";
-        string head;
-        Brush? emphasis = null;
-        switch (result.Outcome)
-        {
-            case ApplyOutcome.Partial:
-                head = $"「{profile.Name}」只应用了一部分: 固件的性能模式没有切换, {result.FirmwareNote}。处理器设置、电源滑块与频率上限已按本档下发";
-                emphasis = (Brush)FindResource("Warn");
-                break;
-            case ApplyOutcome.Failed:
-                head = $"「{profile.Name}」已下发, 但有步骤没有成功: {string.Join("、", result.FailedSteps ?? Array.Empty<string>())}。详见日志";
-                emphasis = (Brush)FindResource("Danger");
-                break;
-            case ApplyOutcome.DryRun:
-                head = $"演练「{profile.Name}」: {profile.Summary}";
-                break;
-            case ApplyOutcome.Ignored:
-                return;
-            default:
-                head = profile.Firmware switch
-                {
-                    FirmwareMode.Hunter => $"「{profile.Name}」已应用: 固件性能模式为 HUNTER 模式, 整机与显卡的功耗预算为最高档",
-                    FirmwareMode.None => $"「{profile.Name}」已应用: 本档不改固件的性能模式",
-                    _ => $"「{profile.Name}」已应用: 固件性能模式为{profile.Firmware.Name()}",
-                };
-                break;
-        }
-        ShowSummary($"{head}。{settings}。", emphasis);
-    }
+        Outcome.Partial => (Brush)FindResource("Warn"),
+        Outcome.Failed => (Brush)FindResource("Danger"),
+        _ => null,
+    };
 
     private void ShowSummary(string text, Brush? emphasis)
     {
@@ -801,52 +632,28 @@ SaveConfig();
             TierSummary.Foreground = emphasis;
     }
 
-    /// <summary>交还给固件管理, 结果写进档位说明与日志; 面板按钮与托盘菜单共用。</summary>
+    /// <summary>交还给固件管理, 结果写进档位说明; 面板按钮与托盘菜单共用。</summary>
     public async Task RestoreAutomaticAsync()
     {
-        ApplyResult result;
-        try
-        {
-            result = await App.Modes.RestoreAutomaticAsync();
-        }
-        catch (Exception e)
-        {
-            AppendLog($"恢复自动没有完成: {e.Message}");
-            ShowSummary($"恢复自动没有完成: {e.Message}。详见日志", (Brush)FindResource("Danger"));
-            return;
-        }
-        var failed = string.Join("、", result.FailedSteps ?? Array.Empty<string>());
-        switch (result.Outcome)
-        {
-            case ApplyOutcome.DryRun:
-                ShowSummary("演练「恢复自动」: 切到固件的智能模式, 解除 4060 频率锁定。处理器电源设置、电源滑块与档位里的风扇表保持不变", null);
-                break;
-            case ApplyOutcome.Failed:
-                ShowSummary($"恢复自动没有完全完成: {failed}。详见日志", (Brush)FindResource("Danger"));
-                break;
-            case ApplyOutcome.Partial:
-                ShowSummary($"恢复自动只应用了一部分: 固件的性能模式没有切换, {result.FirmwareNote}。4060 频率锁定已解除(独显不在位时无需解除)", (Brush)FindResource("Warn"));
-                break;
-            default:
-                ShowSummary("已交还给固件管理: 固件智能模式, 4060 频率锁定已解除(独显不在位时无需解除)。处理器电源设置、电源滑块与档位里的风扇表保持最后一次档位下发的值, 手动选的风扇档位交还给固件的默认表", null);
-                break;
-        }
+        var result = await App.Host!.Tiers.RestoreAutomaticAsync();
+        ShowSummary(result.Message, BrushFor(result.Outcome));
         if (_latest is { } current)
-            SyncSelections(current, GpuModeController.Detect(current));
+            SyncSelections(current, GpuModeService.Detect(current));
     }
 
     private async void GpuMode_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not ToggleButton { Tag: string tag } || !Enum.TryParse<GpuMode>(tag, out var mode) || _latest is null)
             return;
+        var host = App.Host!;
         // 面板手里的快照可能采集于切换完成之前, 切换进行中再点会按过期的状态判断
-        if (App.GpuModes.Busy)
+        if (host.GpuModes.Busy)
         {
             AppendLog("上一次显卡切换还在进行, 等它结束后再点");
             return;
         }
         GpuResult.Visibility = Visibility.Collapsed;
-        var plan = App.GpuModes.Plan(mode, _latest);
+        var plan = host.GpuModes.Plan(mode, _latest);
         if (plan.AlreadyThere)
         {
             AppendLog($"已经是 {plan.TargetName} 模式");
@@ -863,10 +670,10 @@ SaveConfig();
             foreach (var step in plan.Steps)
                 AppendLog($"将执行: {step}");
         }
-        var outcome = await App.GpuModes.SwitchAsync(mode, _latest);
-        if (outcome is GpuSwitchOutcome.Partial or GpuSwitchOutcome.Failed && App.GpuModes.LastFailure is { } failure)
+        var result = await host.GpuModes.SwitchAsync(mode, _latest);
+        if (!result.Ok)
         {
-            GpuResult.Text = failure;
+            GpuResult.Text = result.Message;
             GpuResult.Visibility = Visibility.Visible;
         }
     }
@@ -875,29 +682,23 @@ SaveConfig();
     {
         if (sender is not ToggleButton { Tag: uint hz })
             return;
-        // 查显示配置有时要等驱动切换内屏的走线或移除显卡结束才返回, 不能占着界面的线程
-        var step = await System.Threading.Tasks.Task.Run(() => Display.SetRefreshRate(hz));
-        if (!step.Ok)
-            AppendLog($"刷新率 {hz} Hz 没有设置成功: {StepText(step)}");
+        var result = await App.Host!.Display.SetRefreshRateAsync(hz);
+        if (!result.Ok)
+            AppendLog(result.Message);
     }
 
     private async void Charge_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not ToggleButton { Tag: string tag } || !int.TryParse(tag, out var limit))
             return;
-        var step = await System.Threading.Tasks.Task.Run(() => limit switch
-        {
-            70 => Bios.SetChargeMode(1, 40, 70),
-            90 => Bios.SetChargeMode(2, 70, 90),
-            _ => Bios.SetChargeMode(3, 95, 100),
-        });
-        if (!step.Ok)
-            AppendLog($"充电上限 {limit}% 没有设置成功: {StepText(step)}");
+        var result = await App.Host!.Charge.SetLimitAsync(limit);
+        if (!result.Ok)
+            AppendLog(result.Message);
     }
 
     private async void CustomTier_Click(object sender, RoutedEventArgs e)
     {
-        var tier = App.Modes.CurrentTier ?? PerformanceTier.Balanced;
+        var tier = App.Host!.Tiers.Current ?? PerformanceTier.Balanced;
         var dialog = new CustomTierWindow(tier) { Owner = this };
         if (dialog.ShowDialog() == true)
         {
@@ -908,74 +709,18 @@ SaveConfig();
 
     private async void RestoreAuto_Click(object sender, RoutedEventArgs e) => await RestoreAutomaticAsync();
 
-    /// <summary>
-    /// 独显重新可访问后, 把滑条表示的频率上限与功耗墙重新下发: 设备重新枚举时驱动会丢弃之前下发的设置。
-    /// </summary>
-    private void WatchGpuReturn(HardwareSnapshot s)
+    private async void ResetGpu_Click(object sender, RoutedEventArgs e)
     {
-        if (!s.NvidiaLibraryLoaded)
-            return;
-        if (s.Nvidia is null)
-        {
-            _gpuMissing = true;
-            _gpuReturnAttempts = GpuReturnAttempts;
-            return;
-        }
-        if (!_gpuMissing)
-            return;
-        _gpuMissing = false;
-        _gpuReturn.Start();
-    }
-
-    private void OnGpuReturned()
-    {
-        if (_latest?.Nvidia is null)
-        {
-            // 还没稳定下来, 等它下一次出现
-            _gpuMissing = true;
-            return;
-        }
-        if (App.Monitor.Nvidia is not { } nvidia)
-            return;
-        var failed = false;
-        if (ClockScale.ToMhz((int)ClockSlider.Value) is { } mhz && !nvidia.IsClockLocked)
-        {
-            var step = nvidia.SetLockedClocks(mhz);
-            AppendLog($"独显重新在位: {StepText(step)}");
-            failed = !step.Ok;
-        }
-        if (nvidia.PowerLimitAdjustable && (int)PowerSlider.Value is >= 5 and var watts)
-        {
-            var step = nvidia.SetPowerLimit(watts);
-            if (!step.Ok)
-                AppendLog($"独显重新在位: {StepText(step)}");
-            failed |= !step.Ok;
-        }
-        if (!failed)
-            return;
-        // 读数能读到了, 驱动接受设置还要再晚几秒; 放弃之后上限就一直不恢复, 所以隔几秒再试
-        if (--_gpuReturnAttempts > 0)
-            _gpuMissing = true;
-        else
-            AppendLog("独显接回后频率上限或功耗墙没有下发成功, 不再自动重试: 拖一下滑条重新下发");
-    }
-
-    private void ResetGpu_Click(object sender, RoutedEventArgs e)
-    {
-        if (App.Monitor.Nvidia is null)
-        {
-            AppendLog("NVIDIA 驱动库不可用, 无法下发");
-            return;
-        }
-        var nvidia = App.Monitor.Nvidia;
-        var restoreLimit = nvidia.PowerLimitAdjustable && (int)PowerSlider.Value >= 5;
+        var host = App.Host!;
+        var adjustable = host.Monitor.Nvidia is { PowerLimitAdjustable: true };
+        var restoreLimit = adjustable && host.GpuLimits.PowerLimitWatts is >= 5;
         _syncingControls = true;
         ClockSlider.Value = 0;
-        PowerSlider.Value = nvidia.PowerLimitAdjustable ? _enforcedLimitAtStart / 1000.0 : 0;
+        PowerSlider.Value = adjustable ? _enforcedLimitAtStart / 1000.0 : 0;
         _syncingControls = false;
-        nvidia.ResetLockedClocks();
-        if (restoreLimit)
-            nvidia.SetPowerLimit(_enforcedLimitAtStart / 1000);
+        var result = await host.GpuLimits.SetAsync(null, restoreLimit ? _enforcedLimitAtStart / 1000 : null);
+        if (!result.Ok)
+            AppendLog(result.Message);
     }
 
     private void ClockSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -1004,19 +749,13 @@ SaveConfig();
         _sliderDebounce.Start();
     }
 
-    private void ApplyGpuLimits()
+    private async void ApplyGpuLimits()
     {
-        if (App.Monitor.Nvidia is not { } nvidia)
-        {
-            AppendLog("NVIDIA 驱动库不可用, 无法下发频率与功耗墙");
-            return;
-        }
-        if (ClockScale.ToMhz((int)ClockSlider.Value) is { } mhz)
-            nvidia.SetLockedClocks(mhz);
-        else
-            nvidia.ResetLockedClocks();
-        if (nvidia.PowerLimitAdjustable && (int)PowerSlider.Value is >= 5 and var watts)
-            nvidia.SetPowerLimit(watts);
+        var host = App.Host!;
+        var watts = host.Monitor.Nvidia is { PowerLimitAdjustable: true } && (int)PowerSlider.Value >= 5 ? (int)PowerSlider.Value : (int?)null;
+        var result = await host.GpuLimits.SetAsync(ClockScale.ToMhz((int)ClockSlider.Value), watts);
+        if (!result.Ok)
+            AppendLog(result.Message);
     }
 
     private void AutoStart_Changed(object sender, RoutedEventArgs e)
@@ -1024,55 +763,39 @@ SaveConfig();
         if (_syncingControls)
             return;
         var enabled = AutoStartCheck.IsChecked == true;
-        if (!Startup.SetEnabled(enabled, out var error))
-        {
-            AppendLog($"设置开机自启失败: {error}");
-            _syncingControls = true;
-            AutoStartCheck.IsChecked = !enabled;
-            _syncingControls = false;
-        }
+        var result = App.Host!.Settings.SetAutoStart(enabled);
+        if (result.Ok)
+            return;
+        AppendLog(result.Message);
+        _syncingControls = true;
+        AutoStartCheck.IsChecked = !enabled;
+        _syncingControls = false;
     }
 
     private void RestoreTier_Changed(object sender, RoutedEventArgs e)
     {
         if (_syncingControls)
             return;
-        App.Config.RestoreTierOnStart = RestoreTierCheck.IsChecked == true;
-SaveConfig();
+        App.Host!.Settings.Update(settings => settings.RestoreTierOnStart = RestoreTierCheck.IsChecked == true);
     }
 
     private void ConfirmGpu_Changed(object sender, RoutedEventArgs e)
     {
         if (_syncingControls)
             return;
-        App.Config.ConfirmGpuSwitch = ConfirmGpuCheck.IsChecked == true;
-SaveConfig();
+        App.Host!.Settings.Update(settings => settings.ConfirmGpuSwitch = ConfirmGpuCheck.IsChecked == true);
     }
 
     private void BatteryRefresh_Changed(object sender, RoutedEventArgs e)
     {
         if (_syncingControls)
             return;
-        if (BatteryRefreshCheck.IsChecked == true)
-        {
-            List<uint> rates;
-            try
-            {
-                rates = Display.RefreshRates();
-            }
-            catch (InvalidOperationException)
-            {
-                rates = new List<uint>();
-            }
-            App.Config.BatteryRefreshRate = rates.Count > 0 ? rates.Min() : 60;
-        }
-        else
-        {
-            App.Config.BatteryRefreshRate = 0;
-        }
-SaveConfig();
-        if (_latest?.Battery is { OnAc: false } && App.Config.BatteryRefreshRate > 0)
-            ApplyBatteryRefresh(false);
+        var host = App.Host!;
+        var saved = host.Settings.SetBatteryRefresh(BatteryRefreshCheck.IsChecked == true, host.Display.RefreshRates());
+        if (!saved.Ok)
+            AppendLog(saved.Message);
+        if (_latest?.Battery is { OnAc: false } && host.Config.BatteryRefreshRate > 0)
+            _ = host.Automation.SwitchRefreshForPowerAsync(false);
     }
 
     private void Elevate_Click(object sender, RoutedEventArgs e)
@@ -1091,8 +814,7 @@ SaveConfig();
     {
         if (_syncingControls)
             return;
-        App.Config.CheckDriversOnStart = DriverAutoCheck.IsChecked == true;
-        SaveConfig();
+        App.Host!.Settings.Update(settings => settings.CheckDriversOnStart = DriverAutoCheck.IsChecked == true);
     }
 
     /// <summary>切换面板的两页: 性能设置, 或驱动更新。</summary>
@@ -1110,19 +832,12 @@ SaveConfig();
 
     private void DriverBadge_Click(object sender, MouseButtonEventArgs e) => ShowDriverPage();
 
-    /// <summary>本机每一项驱动的状态, 不联网。固态硬盘的固件版本只用来显示。</summary>
-    private static (IReadOnlyList<DriverState> States, MachineInfo Machine) ReadLocalDrivers()
-    {
-        var machine = MachineInfo.Read();
-        return (machine.WithDisplayVersions(DriverStateReader.Read()), machine);
-    }
-
     /// <summary>面板启动后先列出本机每一项的版本, 这时不联网; 查过服务器之后再标出哪些可更新。</summary>
     private async Task LoadDriverStatesAsync()
     {
         try
         {
-            var (states, _) = await System.Threading.Tasks.Task.Run(ReadLocalDrivers);
+            var states = (await App.Host!.Drivers.ReadLocalAsync()).States;
             _driverStates = states;
             if (_driverCheck is null && !_driverBusy)
                 RenderDriverList(states, null);
@@ -1143,11 +858,8 @@ SaveConfig();
         DriverSummary.Text = "正在检查…";
         try
         {
-            var (states, result) = await System.Threading.Tasks.Task.Run(() =>
-            {
-                var (local, machine) = ReadLocalDrivers();
-                return (local, DriverUpdateCheck.RunAsync(local, machine).GetAwaiter().GetResult());
-            });
+            var (result, local) = await App.Host!.Drivers.CheckAsync();
+            var states = local.States;
             _driverStates = states;
             _driverCheck = result;
             AppendLog($"驱动检查: 服务器有 {result.Offered.Count} 项, 可更新 {result.Updates.Count} 项");
@@ -1301,36 +1013,22 @@ SaveConfig();
         try
         {
             var progress = new Progress<DriverProgress>(state => button.Content = state.Total > 0 ? $"{state.Text} {state.Done * 100 / state.Total}%" : state.Text);
-            var package = await System.Threading.Tasks.Task.Run(() => DriverDownload.FetchAsync(update, progress));
-            AppendLog($"驱动下载: {update.State.Entry.Label} {update.Offer.Version}, {package.Size:N0} 字节, 签名校验通过");
-            button.Content = "安装…";
-            var (step, outcome) = await DriverInstaller.RunAsync(update, package);
-            if (!step.Ok)
+            var result = await App.Host!.Drivers.UpdateAsync(update, progress);
+            if (result.Outcome == Outcome.Failed)
             {
-                ShowDriverHint(step.Detail ?? "没有装上", danger: true);
+                ShowDriverHint(result.Message, danger: true);
                 return;
             }
-            // 演练不运行安装程序, 所以没有结果; 流程走到底就算走通
-            if (step.State == StepState.DryRun)
+            if (result.Outcome == Outcome.DryRun)
             {
-                ShowDriverHint($"演练: 没有运行 {update.State.Entry.Label} 的安装程序", danger: false);
-                return;
-            }
-            if (outcome is null)
-            {
-                ShowDriverHint("没有装上", danger: true);
+                // 演练不运行安装程序, 所以没有结果; 流程走到底就算走通
+                ShowDriverHint(result.Message, danger: false);
                 return;
             }
             refresh = true;
-            _driverRebootPending |= outcome.RebootRequired;
-            ShowDriverHint(outcome.AlreadyCurrent
-                ? $"{update.State.Entry.Label} 已是这一版本{(outcome.RebootRequired ? ", 要重启后生效" : string.Empty)}"
-                : $"已安装 {update.State.Entry.Label} {update.Offer.Version}{(outcome.RebootRequired ? ", 要重启后生效" : string.Empty)}", danger: false, warning: outcome.RebootRequired);
-        }
-        catch (Exception error)
-        {
-            AppendLog("驱动更新失败: " + error.Message);
-            ShowDriverHint(error.Message, danger: true);
+            var outcome = result.Value;
+            _driverRebootPending |= outcome?.RebootRequired == true;
+            ShowDriverHint(result.Message, danger: false, warning: outcome?.RebootRequired == true);
         }
         finally
         {

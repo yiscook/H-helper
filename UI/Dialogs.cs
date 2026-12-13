@@ -146,7 +146,7 @@ public sealed class CustomTierWindow : DarkDialog
         Title = $"{_defaults.Name} 档位自定义";
         MaxHeight = SystemParameters.WorkArea.Height - 40;
 
-        var current = App.Modes.Resolve(tier);
+        var current = App.Host!.Tiers.Resolve(tier);
         _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
         _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
@@ -186,7 +186,7 @@ public sealed class CustomTierWindow : DarkDialog
 
         AddHeading("独显 (4060)");
         AddClockSlider(current.GpuClockMaxMhz);
-        if (App.Monitor.Nvidia is { PowerLimitAdjustable: true })
+        if (App.Host!.Monitor.Nvidia is { PowerLimitAdjustable: true })
             AddNamedSlider("功耗墙 W", 0, 115, current.GpuPowerLimitWatts ?? 0, "保持默认", v => $"{v} W", out _powerSlider);
         else
             AddNote("功耗墙: 本机显卡的功耗预算由整机电源管理分配, 驱动不接受客户端设置, 不可调");

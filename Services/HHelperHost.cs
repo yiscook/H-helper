@@ -24,11 +24,11 @@ public sealed class HHelperHost : IDisposable
     private readonly Action<ActionStep> _onStep;
     private HardwareSnapshot? _latest;
 
-    private HHelperHost(AppConfig config, HardwareMonitor monitor)
+    private HHelperHost(AppConfig config, HardwareMonitor monitor, bool resident)
     {
         Config = config;
         Monitor = monitor;
-        var modes = new ModeController(monitor, config, () => RunningManagerProcesses().Any());
+        var modes = new ModeController(monitor, config, resident, () => RunningManagerProcesses().Any());
         var gpuModes = new GpuModeController();
         Tiers = new TierService(modes, config, Raise);
         GpuModes = new GpuModeService(gpuModes);
@@ -74,7 +74,7 @@ public sealed class HHelperHost : IDisposable
     /// <summary>建起后端并开始采集硬件状态, 供电变化与独显接回时的自动动作从这时起生效。面板与托盘用这个。</summary>
     public static HHelperHost Start(AppConfig config)
     {
-        var host = new HHelperHost(config, new HardwareMonitor());
+        var host = new HHelperHost(config, new HardwareMonitor(), resident: true);
         // 长驻实例才记下没有解除的频率锁定: 一次性任务结束时锁定是有意保留的
         if (host.Monitor.Nvidia is { } nvidia)
             nvidia.LockMarkerPath = Path.Combine(AppConfig.Folder, "clock-lock.txt");
@@ -84,7 +84,7 @@ public sealed class HHelperHost : IDisposable
     }
 
     /// <summary>建起后端但不采集, 也没有自动动作: 跑完就退出的任务 (命令行、自检、测量) 用这个。要硬件状态时读底层的接口。</summary>
-    public static HHelperHost Create(AppConfig config) => new(config, new HardwareMonitor());
+    public static HHelperHost Create(AppConfig config) => new(config, new HardwareMonitor(), resident: false);
 
     /// <summary>停止采集硬件状态, 并与写步骤的消息脱钩。退出程序时调用。</summary>
     public void Dispose()

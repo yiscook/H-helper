@@ -37,6 +37,9 @@ internal sealed class ModeController
     private readonly HardwareMonitor _monitor;
     private readonly AppConfig _config;
 
+    /// <summary>这个后端在进程退出后还要不要记得这次的选择: 面板与托盘是, 命令行与自检不是。</summary>
+    private readonly bool _resident;
+
     /// <summary>荣耀电脑管家的性能进程是否在运行。只有它会跟着固件模式切换活动电源方案。</summary>
     private readonly Func<bool> _managerRunning;
     private DateTime _lastApply = DateTime.MinValue;
@@ -75,10 +78,11 @@ internal sealed class ModeController
     /// </summary>
     public FanLevel? CustomFan => ActionGate.DryRun ? _dryRunFan : _config.CustomFan;
 
-    public ModeController(HardwareMonitor monitor, AppConfig config, Func<bool> managerRunning)
+    public ModeController(HardwareMonitor monitor, AppConfig config, bool resident, Func<bool> managerRunning)
     {
         _monitor = monitor;
         _config = config;
+        _resident = resident;
         _managerRunning = managerRunning;
         monitor.Updated += WatchCustomFan;
     }
@@ -299,7 +303,9 @@ internal sealed class ModeController
                 else if (level is null)
                     failures.AddRange(WriteCustomFan(null, watts));
                 else
-                    note = "固件不在 HUNTER 模式, 已记住这个选择, 进入 HUNTER 模式后下发";
+                    note = _resident
+                        ? "固件不在 HUNTER 模式, 已记住这个选择, 进入 HUNTER 模式后下发"
+                        : "固件不在 HUNTER 模式, 这次没有下发; 这个选择不写入配置, 要保留请在面板上选";
             var outcome = dryRun ? Outcome.DryRun : failures.Count > 0 ? Outcome.Failed : Outcome.Done;
             return new ApplyResult(outcome, note, failures);
         }

@@ -529,6 +529,8 @@ public sealed class GpuModeController
         }
         if (await Task.WhenAny(call, Task.Delay(DriverSettleTimeout)).ConfigureAwait(false) != call)
         {
+            // 这次调用没有人等了: 记为已放弃, 下一次切换见到它还在运行就不并发地发新请求
+            _driverAbandoned = call;
             Report($"驱动结束上一次切换的收尾超过了 {DriverSettleTimeout.TotalSeconds:F0} 秒");
             return false;
         }

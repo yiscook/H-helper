@@ -41,7 +41,7 @@ public static class FanCommand
         {
             lines.Add("  失败: " + e.Message);
         }
-        File.WriteAllText(output, string.Join(Environment.NewLine, lines) + Environment.NewLine, new UTF8Encoding(true));
+        CommandReport.Write(output, lines);
         return succeeded;
     }
 

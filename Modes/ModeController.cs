@@ -155,7 +155,18 @@ public sealed class ModeController
                 wantedOverlay = overlay;
             }
             if (profile.Windows is not null)
-                failures.AddRange(PowerSettings.Apply(profile.Windows).Where(s => !s.Ok).Select(s => s.Title));
+            {
+                // 读不到电源方案时处理器设置一项都没写; 原因进日志, 后面的独显与风扇表照常下发
+                try
+                {
+                    failures.AddRange(PowerSettings.Apply(profile.Windows).Where(s => !s.Ok).Select(s => s.Title));
+                }
+                catch (InvalidOperationException e)
+                {
+                    failures.Add("处理器电源设置");
+                    Notice?.Invoke($"处理器电源设置没有写入: {e.Message}");
+                }
+            }
             // 滑块放在最后核对: 处理器设置写完要重新应用电源方案, 这之后读到的才是最终留下的位置
             if (wantedOverlay is { } wanted && !dryRun)
             {
@@ -191,9 +202,8 @@ public sealed class ModeController
 
             // 4) 风扇曲线表。固件处于 HUNTER 模式时手动选的风扇档位优先于档位里的表;
             //    其它模式下手动档位不下发, 之前下发过的在这里交还给默认表
-            var hunter = dryRun
-                ? profile.Firmware == FirmwareMode.Hunter || (profile.Firmware == FirmwareMode.None && ReadFirmwareMode() == FirmwareMode.Hunter)
-                : ReadFirmwareMode() == FirmwareMode.Hunter;
+            // 档位要切到 HUNTER 且没有被供电条件拦下时, 固件就处于 HUNTER: 演练不改固件模式, 也按这个结论演练后面的风扇步骤
+            var hunter = profile.Firmware == FirmwareMode.Hunter && firmwareNote is null || ReadFirmwareMode() == FirmwareMode.Hunter;
             if (hunter && CustomFan is { } custom)
             {
                 ResetFanTracking();
@@ -207,8 +217,9 @@ public sealed class ModeController
                 {
                     if (!Bios.SetFanTable(table).Ok)
                         failures.Add("智能风扇表");
-                    // 档位自己指定了表, 手动档位的表已被它替换
-                    _customFanActive = false;
+                    // 写成功了, 档位自己的表才替换掉手动档位的表; 写失败时 EC 里仍是手动档的表, 以后离开 HUNTER 模式要交还
+                    else if (!dryRun)
+                        _customFanActive = false;
                 }
                 else
                 {
@@ -411,8 +422,8 @@ public sealed class ModeController
             Notice?.Invoke($"固件性能模式 → {target.Name()}: 已处于该模式");
             return null;
         }
-        // 智能与高能由 EC 校验供电条件, 只有 HUNTER 是 BIOS 直接写入功耗预算
-        if (!dryRun && target == FirmwareMode.Hunter && !HunterAllowed(battery ?? SafeBattery(), out var reason))
+        // 智能与高能由 EC 校验供电条件, 只有 HUNTER 是 BIOS 直接写入功耗预算。判断只读供电状态, 演练时同样做
+        if (target == FirmwareMode.Hunter && !HunterAllowed(battery ?? SafeBattery(), out var reason))
         {
             Notice?.Invoke($"{reason}, 未切换固件的性能模式; 处理器设置照常应用");
             return reason;

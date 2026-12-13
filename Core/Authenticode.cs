@@ -54,6 +54,8 @@ public static class Authenticode
         {
             data.StateAction = StateClose;
             WinVerifyTrust(new IntPtr(-1), in GenericVerifyV2, ref data);
+            // 写入结构时给文件路径单独分配了内存, 要先释放结构里的字段, 再释放结构本身
+            Marshal.DestroyStructure<TrustFileInfo>(data.File);
             Marshal.FreeHGlobal(data.File);
         }
         if (status != 0)

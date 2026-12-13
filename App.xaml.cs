@@ -112,6 +112,13 @@ public partial class App : Application
         }
 
         var snapshotIndex = Array.IndexOf(args, "--snapshot");
+        // 输出路径紧跟在这个开关后面。缺了路径不能按平常的界面启动: 那次运行既不保存设置也不写日志
+        if (snapshotIndex >= 0 && ArgumentAfter(args, "--snapshot") is null)
+        {
+            MessageBox.Show("用法: H-Helper.exe --snapshot <图片路径.png> [--demo] [--tab drivers]\n\n补上快照图片的输出路径后重新运行。", "H-Helper 缺少快照的输出路径", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown();
+            return;
+        }
         DispatcherUnhandledException += (_, eventArgs) =>
         {
             // 快照模式下没有人在窗口前, 错误直接落盘

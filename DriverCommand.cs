@@ -73,7 +73,17 @@ public static class DriverCommand
                 return Save();
 
             var (step, outcome) = DriverInstaller.RunAsync(chosen, package).GetAwaiter().GetResult();
-            if (!step.Ok || outcome is null)
+            if (!step.Ok)
+            {
+                succeeded = false;
+                return Save();
+            }
+            if (step.State == StepState.DryRun)
+            {
+                lines.Add("  演练: 安装程序没有运行, 本机的驱动没有变化");
+                return Save();
+            }
+            if (outcome is null)
             {
                 succeeded = false;
                 return Save();
@@ -93,7 +103,7 @@ public static class DriverCommand
 
         bool Save()
         {
-            File.WriteAllText(output, string.Join(Environment.NewLine, lines) + Environment.NewLine, new UTF8Encoding(true));
+            CommandReport.Write(output, lines);
             return succeeded;
         }
     }

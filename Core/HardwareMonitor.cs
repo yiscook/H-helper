@@ -95,7 +95,7 @@ public sealed class HardwareMonitor : IDisposable
         try
         {
             _nvml = NvmlLibrary.TryLoad();
-            _nvml?.Note += text => Log?.Invoke(text);
+            _nvml?.Note += RaiseLog;
         }
         catch (Exception e)
         {
@@ -132,11 +132,12 @@ public sealed class HardwareMonitor : IDisposable
         {
             while (await timer.WaitForNextTickAsync(_cancellation.Token).ConfigureAwait(false))
             {
-                var now = DateTime.Now;
+                // 节流与等待都按 UTC 计时: 系统时间被校正时本地时钟会跳变, 按它算出的等待时间会跟着错
+                var now = DateTime.UtcNow;
                 var biosOk = BiosChannel.Available && (_biosFailures < 5 || now >= _biosRetryAt);
                 int? cpuTemp = null, gpuTemp = null, fan0 = null, fan1 = null;
                 // 读方法把异常都吞掉了, 通道级的原因只能从这里带出来
-                string? biosError = BiosChannel.Available ? null : $"BIOS 方法通道不可用: {BiosChannel.UnavailableReason}";
+                string? biosError = BiosChannel.Available ? null : $"BIOS 方法通道暂不可用, 稍后自动重试: {BiosChannel.UnavailableReason}";
                 if (biosOk)
                 {
                     try
@@ -186,7 +187,7 @@ public sealed class HardwareMonitor : IDisposable
                 }
                 catch (Exception e)
                 {
-                    Log?.Invoke($"电池状态读取失败: {e.Message}");
+                    RaiseLog($"电池状态读取失败: {e.Message}");
                 }
 
                 if (dgpu is DgpuState.Off or DgpuState.Ejecting or DgpuState.Inserting)
@@ -237,7 +238,7 @@ public sealed class HardwareMonitor : IDisposable
                     }
                     catch (Exception e)
                     {
-                        Log?.Invoke($"CPU 功耗读取失败: {e.Message}");
+                        RaiseLog($"CPU 功耗读取失败: {e.Message}");
                     }
                 }
 
@@ -273,7 +274,7 @@ public sealed class HardwareMonitor : IDisposable
                     _displayQuery = null;
                 }
 
-                Updated?.Invoke(new HardwareSnapshot(now, biosOk && biosError is null, biosError, cpuTemp, gpuTemp, fan0, fan1, fanTable, odv, performanceMode, dgpu,
+                RaiseUpdated(new HardwareSnapshot(DateTime.Now, biosOk && biosError is null, biosError, cpuTemp, gpuTemp, fan0, fan1, fanTable, odv, performanceMode, dgpu,
                     staticMode, charge, acWatts, battery, nvidia, _nvml is not null, cpuWatts, limits, overlay, scheme, panelVendor, refresh));
             }
         }
@@ -283,6 +284,37 @@ public sealed class HardwareMonitor : IDisposable
     }
 
     public NvmlLibrary? Nvidia => _nvml;
+    /// <summary>逐个调用订阅方: 订阅方抛出的异常不能传回采集循环, 循环一停就没有快照, 也没有日志。</summary>
+    private void RaiseUpdated(HardwareSnapshot snapshot)
+    {
+        foreach (var handler in Updated?.GetInvocationList() ?? Array.Empty<Delegate>())
+        {
+            try
+            {
+                ((Action<HardwareSnapshot>)handler)(snapshot);
+            }
+            catch (Exception e)
+            {
+                RaiseLog($"处理硬件快照时出错: {e.Message}");
+            }
+        }
+    }
+
+    private void RaiseLog(string text)
+    {
+        foreach (var handler in Log?.GetInvocationList() ?? Array.Empty<Delegate>())
+        {
+            try
+            {
+                ((Action<string>)handler)(text);
+            }
+            catch (Exception)
+            {
+                // 日志的订阅方出错时没有别的地方可记
+            }
+        }
+    }
+
 
     public void Dispose()
     {

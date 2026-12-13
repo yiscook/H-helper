@@ -81,7 +81,6 @@ internal struct SourceMode
     public uint PixelFormat;
     public int PositionX;
     public int PositionY;
-    public Rational RefreshRate;
 }
 
 // 联合体大小取三类模式信息中最大者(目标模式 48 字节)
@@ -205,9 +204,16 @@ internal static class DisplayNative
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     internal static extern int ChangeDisplaySettingsExW(string? deviceName, ref DevMode devMode, IntPtr hwnd, uint flags, IntPtr parameter);
+    // 正数是显示配置查询的 ERROR_ 码, 负数是提交显示模式的 DISP_CHANGE_ 码
 
     internal static string DescribeError(int code) => code switch
     {
+        -1 => "显示模式没有提交成功 (锁屏或安全桌面期间会这样)",
+        -2 => "显示模式不受支持",
+        -3 => "显示模式没有写入注册表",
+        -4 => "标志无效",
+        -5 => "参数无效",
+        -6 => "这种双显示输出的显示模式不受支持",
         5 => "拒绝访问",
         _ => $"错误码 {code}",
     };

@@ -251,7 +251,22 @@ public static class PowerProbe
             }
         }
 
-        public IReadOnlyDictionary<string, float> Read() => _counters.ToDictionary(pair => pair.Key, pair => pair.Value.NextValue());
+        public IReadOnlyDictionary<string, float> Read()
+        {
+            var values = new Dictionary<string, float>();
+            foreach (var (name, counter) in _counters)
+            {
+                // 计数器所属的类别或实例中途不在时读数会抛出; 这一项按缺失处理, 不断开测量
+                try
+                {
+                    values[name] = counter.NextValue();
+                }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                }
+            }
+            return values;
+        }
 
         public void Dispose()
         {

@@ -49,11 +49,11 @@ public static class NvidiaApp
     {
         if (!IsInstalled())
             throw new InvalidOperationException("本机没有安装 NVIDIA App");
-        var running = Process.GetProcessesByName(ProcessName).Select(p => p.Id).ToHashSet();
         var hadWindow = Process.GetProcessesByName(ProcessName).Any(p => p.MainWindowHandle != 0);
+        Process? started = null;
         try
         {
-            var (root, picker) = OpenDisplayModePicker(progress);
+            var (root, picker) = OpenDisplayModePicker(progress, out started);
             var before = ParseMode(Name(picker));
             if (before == target)
             {
@@ -81,36 +81,51 @@ public static class NvidiaApp
         finally
         {
             if (!hadWindow)
-            {
-                foreach (var process in Process.GetProcessesByName(ProcessName).Where(p => !running.Contains(p.Id)))
-                {
-                    try
-                    {
-                        if (process.MainWindowHandle != 0)
-                            process.CloseMainWindow();
-                        if (!process.WaitForExit(5000))
-                            process.Kill();
-                    }
-                    catch (Exception)
-                    {
-                    }
-                    finally
-                    {
-                        process.Dispose();
-                    }
-                }
-            }
+                CloseOpenedWindows(started);
         }
     }
 
-    /// <summary>启动或唤醒 NVIDIA App, 进入“系统”页, 展开显示模式面板, 返回“显示器模式”右侧的按钮。</summary>
-    private static (AutomationElement Root, AutomationElement Picker) OpenDisplayModePicker(Action<string> progress)
+    /// <summary>
+    /// 操作前没有开着窗口, 所以现在的窗口都是这次操作打开的。这次启动的进程关掉窗口后不退出就结束它;
+    /// 别的进程只关窗口: 被唤醒的旧实例要留在后台, 操作期间新起来的渲染进程不是本工具启动的。
+    /// </summary>
+    private static void CloseOpenedWindows(Process? started)
     {
+        try
+        {
+            foreach (var process in Process.GetProcessesByName(ProcessName))
+            {
+                try
+                {
+                    process.CloseMainWindow();
+                }
+                finally
+                {
+                    process.Dispose();
+                }
+            }
+            if (started is { HasExited: false } && !started.WaitForExit(5000))
+                started.Kill();
+        }
+        catch (Exception)
+        {
+            // 窗口关不掉不影响切换的结果
+        }
+        finally
+        {
+            started?.Dispose();
+        }
+    }
+
+    /// <summary>启动或唤醒 NVIDIA App, 进入“系统”页, 展开显示模式面板, 返回“显示器模式”右侧的按钮; 这次启动了进程时由 started 带回。</summary>
+    private static (AutomationElement Root, AutomationElement Picker) OpenDisplayModePicker(Action<string> progress, out Process? started)
+    {
+        started = null;
         if (!Process.GetProcessesByName(ProcessName).Any(p => p.MainWindowHandle != 0))
         {
             progress("正在打开 NVIDIA App…");
             var path = ExecutablePath();
-            Process.Start(new ProcessStartInfo(path ?? AppId) { UseShellExecute = true });
+            started = Process.Start(new ProcessStartInfo(path ?? AppId) { UseShellExecute = true });
         }
         var deadline = DateTime.UtcNow + LaunchTimeout;
         AutomationElement? root = null;

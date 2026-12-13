@@ -107,9 +107,17 @@ public sealed class AppConfig
         try
         {
             var config = JsonSerializer.Deserialize<AppConfig>(text, Json) ?? new AppConfig();
-            // 枚举可以按数字写入, 手改配置文件时会出现五档以外的值
-            if (config.CustomFan is { } fan && !Enum.IsDefined(fan))
-                config.CustomFan = null;
+            // 枚举可以按数字写入, 手改配置文件时会出现定义以外的值; 档位留着的话查不到对应的档, 主窗口建不起来
+            config.CustomFan = Defined(config.CustomFan);
+            config.LastTier = Defined(config.LastTier);
+            config.AcTier = Defined(config.AcTier);
+            config.BatteryTier = Defined(config.BatteryTier);
+            config.TierOverrides ??= new();
+            // 整组自定义是整组生效的, 其中的固件模式或电源滑块不认识时没法只丢掉一项
+            foreach (var tier in config.TierOverrides
+                .Where(pair => !Enum.IsDefined(pair.Key) || pair.Value is null || !Enum.IsDefined(pair.Value.Firmware) || !Enum.IsDefined(pair.Value.Overlay))
+                .Select(pair => pair.Key).ToArray())
+                config.TierOverrides.Remove(tier);
             return config;
         }
         catch (JsonException)
@@ -125,6 +133,9 @@ public sealed class AppConfig
             return new AppConfig();
         }
     }
+
+    private static T? Defined<T>(T? value) where T : struct, Enum
+        => value is { } defined && Enum.IsDefined(defined) ? value : null;
 
     /// <summary>
     /// 先写临时文件再替换, 避免写入中途退出留下半截配置。

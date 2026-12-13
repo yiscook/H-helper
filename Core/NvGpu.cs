@@ -467,17 +467,21 @@ public sealed class NvmlLibrary : IDisposable
 
     public ActionStep SetPowerLimit(int watts)
     {
-        EnsureDevice();
         if (!PowerLimitAdjustable)
         {
             return new ActionStep($"4060 功耗墙 = {watts} W",
                 $"本机显卡的功耗墙由整机电源管理分配(当前 {_enforcedLimit / 1000.0:F0} W), 驱动不接受客户端设置; 需要 4060 少耗电请降低频率上限",
                 StepState.Failed);
         }
-        var milliwatts = (uint)Math.Clamp(watts * 1000, _limitMin, _limitMax);
-        return ActionGate.Run($"4060 功耗墙 = {milliwatts / 1000.0:F1} W", $"nvmlDeviceSetPowerManagementLimit({milliwatts} mW)", () =>
+        // 驱动给过可调范围时按它折算; 独显不在位时没有范围, 这时只写要设的瓦数
+        var shown = _limitMax > 0 ? Math.Clamp(watts * 1000, _limitMin, _limitMax) / 1000.0 : watts;
+        return ActionGate.Run($"4060 功耗墙 = {shown:F1} W", $"nvmlDeviceSetPowerManagementLimit({shown:F1} W)", () =>
         {
+            // 独显不在位时取句柄会抛出异常, 放在闸门里它就是一个失败的步骤
             EnsureDevice();
+            if (_limitMax <= 0)
+                throw new InvalidOperationException("驱动没有给出功耗墙的可调范围, 没有设置");
+            var milliwatts = (uint)Math.Clamp(watts * 1000, _limitMin, _limitMax);
             lock (this)
             {
                 Check(_setPowerLimit(_handle, milliwatts), "设置显卡功耗墙");

@@ -52,7 +52,12 @@ internal static class NvCpl
     {
         public Module Module { get; } = module;
 
-        public void Dispose() => Module.Close();
+        // 与初始化同在一把锁里: 两个会话并存时, 先结束的那个关闭接口不能打断另一个正在用的
+        public void Dispose()
+        {
+            lock (Gate)
+                Module.Close();
+        }
     }
 
     private static Module? _module;

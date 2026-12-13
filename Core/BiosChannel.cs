@@ -48,8 +48,21 @@ internal static class BiosChannel
     [DllImport("advapi32.dll", ExactSpelling = true)]
     private static extern uint WmiCloseBlock(IntPtr handle);
 
-    /// <summary>通道是否可用。首次调用后缓存结果; 通道不可用时后续调用直接抛出异常。</summary>
-    public static bool Available { get; private set; } = true;
+    /// <summary>打开数据块失败后, 这段时间内的调用直接报通道不可用, 过了再试。</summary>
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
+
+    /// <summary>打开失败后恢复重试的时刻 (UTC); 没有失败过, 或失败后已重新打开成功时为 0。</summary>
+    private static long _retryAtTicks;
+
+    /// <summary>通道此刻能不能用。打开失败后有一段时间不可用, 过了自动再试, 所以一次失败不会让本次运行一直读不到。</summary>
+    public static bool Available
+    {
+        get
+        {
+            var retryAt = Volatile.Read(ref _retryAtTicks);
+            return retryAt == 0 || DateTime.UtcNow.Ticks >= retryAt;
+        }
+    }
 
     /// <summary>最近一次打开数据块失败的原因。</summary>
     public static string? UnavailableReason { get; private set; }
@@ -71,7 +84,7 @@ internal static class BiosChannel
     public static BiosResult Execute(byte mfid, byte sfid, ReadOnlySpan<byte> args)
     {
         if (!Available)
-            throw new InvalidOperationException($"BIOS 方法通道不可用: {UnavailableReason}");
+            throw new InvalidOperationException($"BIOS 方法通道暂不可用(稍后自动重试): {UnavailableReason}");
 
         var input = new byte[InputSize];
         input[0] = mfid;
@@ -82,10 +95,12 @@ internal static class BiosChannel
         var hr = WmiOpenBlock(ref guid, 0, out var handle);
         if (hr != 0)
         {
-            Available = false;
             UnavailableReason = $"WmiOpenBlock 失败 ({new Win32Exception((int)hr).Message}, 0x{hr:X})";
+            Volatile.Write(ref _retryAtTicks, DateTime.UtcNow.Add(RetryDelay).Ticks);
             throw new Win32Exception((int)hr, UnavailableReason);
         }
+        if (Volatile.Read(ref _retryAtTicks) != 0)
+            Volatile.Write(ref _retryAtTicks, 0);
         try
         {
             var output = new byte[OutputSize];

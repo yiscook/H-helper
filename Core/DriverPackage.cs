@@ -82,32 +82,62 @@ public static class DriverDownload
         var limit = UnpackedLimit(new FileInfo(zip).Length);
         using (var archive = ZipFile.OpenRead(zip))
         {
-            // 只按文件名落地: 包里是一个安装程序, 不保留它自带的目录结构
+            // 只落条目名的最后一段, 并且不许带路径分隔符、盘符这类字符: 条目名里的 .. 与绝对路径到不了解压目录之外
             foreach (var member in archive.Entries)
             {
-                if (member.Name.Length == 0)
+                var name = Path.GetFileName(member.FullName.Replace('\\', '/'));
+                if (name.Length == 0)
                     continue;
-                if ((total += member.Length) > limit)
-                    throw new InvalidOperationException("update.zip 解开后的内容超出预期的大小, 不要安装。删除这个包的下载目录后重新下载");
-                member.ExtractToFile(Path.Combine(target, member.Name));
+                if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                    throw new InvalidOperationException($"update.zip 里有不能落地的条目名 ({member.FullName}), 不要安装。删除这个包的下载目录后重新下载");
+                var path = Path.Combine(target, name);
+                // 自己复制而不是直接解压到文件: 压缩包里声明的大小可以比实际解出的内容小得多, 上限要按实际写出的字节算
+                using (var source = member.Open())
+                using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    var buffer = new byte[1 << 16];
+                    int read;
+                    while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        total += read;
+                        if (total > limit)
+                            throw new InvalidOperationException("update.zip 解开后的内容超出预期的大小, 不要安装。删除这个包的下载目录后重新下载");
+                        file.Write(buffer, 0, read);
+                    }
+                }
             }
         }
 
+        // 安装程序从解压目录启动, 会先加载同目录里的库: 留在这里的每个程序都必须带着荣耀的签名, 不是程序的文件不保留
         var installers = new List<FileInfo>();
-        foreach (var file in Directory.EnumerateFiles(target, "*.exe"))
+        foreach (var file in Directory.EnumerateFiles(target).ToArray())
         {
+            if (!IsProgram(file))
+            {
+                File.Delete(file);
+                LogBook.Append($"驱动包 {Path.GetFileName(folder)}: update.zip 里的 {Path.GetFileName(file)} 不是程序, 没有保留");
+                continue;
+            }
             var signature = Authenticode.Verify(file);
-            if (signature.SignedBy(Authenticode.Honor))
-                installers.Add(new FileInfo(file));
-            else
+            if (!signature.SignedBy(Authenticode.Honor))
             {
                 Directory.Delete(folder, true);
                 throw new InvalidOperationException($"{Path.GetFileName(file)} 的签名校验没有通过 ({signature.Error ?? $"签名者是 {signature.CommonName}"})。重新下载; 仍然如此说明这个包有问题, 不要安装");
             }
+            if (file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                installers.Add(new FileInfo(file));
         }
         var installer = installers.OrderByDescending(file => file.Length).FirstOrDefault()
             ?? throw new InvalidOperationException("update.zip 里没有安装程序。删除这个包的下载目录后重新下载");
         return installer.FullName;
+    }
+
+    /// <summary>按文件头判断是不是 Windows 的程序或库 (EXE、DLL 等), 不看扩展名。</summary>
+    private static bool IsProgram(string path)
+    {
+        using var file = File.OpenRead(path);
+        Span<byte> head = stackalloc byte[2];
+        return file.Read(head) == 2 && head[0] == (byte)'M' && head[1] == (byte)'Z';
     }
 
     private static async Task<string> DownloadTextAsync(Uri uri, string reserveHost, CancellationToken token) =>
@@ -115,15 +145,35 @@ public static class DriverDownload
 
     private static async Task<byte[]> GetBytesAsync(Uri address, CancellationToken token)
     {
-        using var response = await DriverUpdateCheck.Client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-        if (response.StatusCode == HttpStatusCode.NotFound)
-            throw new InvalidOperationException("CDN 上没有这个文件, 这个版本可能已经下架; 重新检查驱动更新");
-        if (!response.IsSuccessStatusCode)
-            throw new InvalidOperationException($"CDN 回了 HTTP {(int)response.StatusCode}");
-        var bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
-        if (bytes.LongLength > MaxDescriptionBytes)
-            throw new InvalidOperationException($"{Path.GetFileName(address.AbsolutePath)} 超出预期的大小");
-        return bytes;
+        var name = Path.GetFileName(address.AbsolutePath);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
+        try
+        {
+            // 连接建立之后服务器可能一直不回响应头, 或者回了一半停住: 每一段等待都要有期限
+            waiting.CancelAfter(StallTimeout);
+            using var response = await DriverUpdateCheck.Client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, waiting.Token).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+                throw new InvalidOperationException("CDN 上没有这个文件, 这个版本可能已经下架; 重新检查驱动更新");
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException($"CDN 回了 HTTP {(int)response.StatusCode}");
+            // 边读边计数: 整个响应读进内存之后才判断大小的话, 这个上限起不到保护作用
+            await using var source = await response.Content.ReadAsStreamAsync(waiting.Token).ConfigureAwait(false);
+            using var content = new MemoryStream();
+            var buffer = new byte[1 << 16];
+            int read;
+            while ((read = await source.ReadAsync(buffer, waiting.Token).ConfigureAwait(false)) > 0)
+            {
+                if (content.Length + read > MaxDescriptionBytes)
+                    throw new InvalidOperationException($"{name} 超出预期的大小");
+                waiting.CancelAfter(StallTimeout);
+                content.Write(buffer, 0, read);
+            }
+            return content.ToArray();
+        }
+        catch (OperationCanceledException e) when (!token.IsCancellationRequested)
+        {
+            throw new InvalidOperationException($"{name} 连续 {(int)StallTimeout.TotalSeconds} 秒没有回应", e);
+        }
     }
 
     private static async Task DownloadFileAsync(Uri uri, string reserveHost, string target, long expectedSize, string expectedHash, IProgress<DriverProgress>? progress, CancellationToken token)
@@ -153,24 +203,19 @@ public static class DriverDownload
             File.Delete(part);
             have = 0;
         }
-        using var request = new HttpRequestMessage(HttpMethod.Get, address);
-        if (have > 0)
-            request.Headers.Range = new RangeHeaderValue(have, null);
-        using var response = await DriverUpdateCheck.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-        if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && have > 0)
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var response = await SendRangeAsync(address, have, stall, token).ConfigureAwait(false);
+        var append = have > 0 && response.StatusCode == HttpStatusCode.PartialContent;
+        // 服务器没有保留这个断点的位置, 或者给的起点与本地已有的长度对不上: 这份半截文件作废, 从头下载
+        if (have > 0 && (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable || (append && response.Content.Headers.ContentRange?.From != have)))
         {
-            // 服务器没有保留这个断点的位置: 从头下载
-            response.Dispose();
-            request.Dispose();
             File.Delete(part);
             return await DownloadIntoAsync(address, part, expectedSize, progress, token).ConfigureAwait(false);
         }
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException($"CDN 回了 HTTP {(int)response.StatusCode}");
-        var append = have > 0 && response.StatusCode == HttpStatusCode.PartialContent;
         await using var file = new FileStream(part, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 16, useAsync: true);
         await using var source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-        using var stall = CancellationTokenSource.CreateLinkedTokenSource(token);
         var buffer = new byte[1 << 16];
         long done = file.Length;
         var reported = DateTime.UtcNow;
@@ -195,6 +240,23 @@ public static class DriverDownload
                 reported = DateTime.UtcNow;
                 progress?.Report(new DriverProgress("下载", Math.Min(done, expectedSize), expectedSize));
             }
+        }
+    }
+
+    /// <summary>发出请求并等到响应头; have 大于 0 时从断点续传。连接建立之后服务器可能一直不回响应头, 这一段等待也要有期限。</summary>
+    private static async Task<HttpResponseMessage> SendRangeAsync(Uri address, long have, CancellationTokenSource stall, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, address);
+        if (have > 0)
+            request.Headers.Range = new RangeHeaderValue(have, null);
+        try
+        {
+            stall.CancelAfter(StallTimeout);
+            return await DriverUpdateCheck.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException e) when (!token.IsCancellationRequested)
+        {
+            throw new InvalidOperationException($"update.zip 连续 {(int)StallTimeout.TotalSeconds} 秒没有回应", e);
         }
     }
 

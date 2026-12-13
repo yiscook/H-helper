@@ -35,7 +35,10 @@ public partial class MainWindow : Window
     /// <summary>在途的管家进程查询; 读到结果后清空。</summary>
     private System.Threading.Tasks.Task<string[]>? _managerQuery;
     private bool? _lastOnAc;
+    /// <summary>改用电池前内屏的刷新率; 只在持有 <see cref="_batteryRefreshQueue"/> 时读写。</summary>
     private uint? _refreshBeforeBattery;
+    /// <summary>供电变化带来的刷新率切换排成一队, 同一时间只有一个在跑。</summary>
+    private readonly System.Threading.SemaphoreSlim _batteryRefreshQueue = new(1, 1);
 
     /// <summary>驱动更新页里的一行: 这一项的本机状态、版本文字、状态位。</summary>
     private sealed record DriverRow(DriverState State, TextBlock Version, Border Status);
@@ -248,15 +251,15 @@ public partial class MainWindow : Window
         // 驱动更新页用本机的真实版本加编的查询结果渲染一遍: 演示不联网
         if (await System.Threading.Tasks.Task.Run(ReadLocalDrivers) is var (demoStates, _))
         {
-            RenderDriverList(demoStates, new DriverCheckResult(
-                new[]
-                {
-                    new DriverUpdate(demoStates.First(state => state.Entry.Id == 16), new DriverOffer(16, "23.150.0.1", "900001", new Uri("https://update.hihonorcdn.com/TDS/data/files/p4/s155/G96/g0/v664841/f1/full/"), "update.hihonorcdn.com")),
-                    new DriverUpdate(demoStates.First(state => state.Entry.Id == 23), new DriverOffer(23, "1.16", "1", new Uri("https://example.invalid/full/"), string.Empty)),
-                    new DriverUpdate(demoStates.First(state => state.Entry.Id == 39), new DriverOffer(39, "1.0.0.10", "2", new Uri("https://example.invalid/full/"), string.Empty)),
-                },
-                new[] { demoStates.First(state => state.Entry.Id == 27) },
-                Array.Empty<DriverOffer>()));
+            DriverState? At(int id) => demoStates.FirstOrDefault(state => state.Entry.Id == id);
+            var demoUpdates = new List<DriverUpdate>();
+            if (At(16) is { } bluetooth)
+                demoUpdates.Add(new DriverUpdate(bluetooth, new DriverOffer(16, "23.150.0.1", "900001", new Uri("https://update.hihonorcdn.com/TDS/data/files/p4/s155/G96/g0/v664841/f1/full/"), "update.hihonorcdn.com")));
+            if (At(23) is { } bios)
+                demoUpdates.Add(new DriverUpdate(bios, new DriverOffer(23, "1.16", "1", new Uri("https://example.invalid/full/"), string.Empty)));
+            if (At(39) is { } onekey)
+                demoUpdates.Add(new DriverUpdate(onekey, new DriverOffer(39, "1.0.0.10", "2", new Uri("https://example.invalid/full/"), string.Empty)));
+            RenderDriverList(demoStates, new DriverCheckResult(demoUpdates, At(27) is { } ssd ? new[] { ssd } : Array.Empty<DriverState>(), Array.Empty<DriverOffer>()));
         }
         AppendLog("演示: 以上为演练模式下的一次完整操作");
     }
@@ -670,39 +673,48 @@ SaveConfig();
     {
         if (ActionGate.DryRun || App.Config.BatteryRefreshRate == 0)
             return;
-        // 查显示配置有时要等驱动切换内屏的走线或移除显卡结束才返回, 所以放在线程池上做, 结果交回界面的线程记进日志
-        System.Threading.Tasks.Task.Run(() =>
+        // 查显示配置有时要等驱动切换内屏的走线或移除显卡结束才返回, 所以放在线程池上做, 结果交回界面的线程记进日志。
+        // 供电抖动时几次变化排成一队: 并发时恢复的动作读不到下降前的值, 接回适配器后刷新率停在低档
+        _ = System.Threading.Tasks.Task.Run(async () =>
         {
+            await _batteryRefreshQueue.WaitAsync();
             try
             {
-                var current = Display.CurrentRefreshRate();
-                if (!onAc)
-                {
-                    var before = current > 0 && current != App.Config.BatteryRefreshRate ? current : _refreshBeforeBattery;
-                    var step = Display.SetRefreshRate(App.Config.BatteryRefreshRate);
-                    _pendingUi.Enqueue(() =>
-                    {
-                        _refreshBeforeBattery = before;
-                        AppendLog($"已改为电池供电: {StepText(step)}");
-                    });
-                }
-                else if (_refreshBeforeBattery is { } restore)
-                {
-                    var step = Display.SetRefreshRate(restore);
-                    _pendingUi.Enqueue(() =>
-                    {
-                        AppendLog($"已接回适配器: {StepText(step)}");
-                        // 没有恢复成功时保留下降前的值, 下次回到交流供电还会再试
-                        if (step.Ok)
-                            _refreshBeforeBattery = null;
-                    });
-                }
+                SwitchRefreshForPower(onAc);
             }
             catch (Exception e)
             {
                 _pendingUi.Enqueue(() => AppendLog($"刷新率自动切换失败: {e.Message}"));
             }
+            finally
+            {
+                _batteryRefreshQueue.Release();
+            }
         });
+    }
+
+    /// <summary>在持有 <see cref="_batteryRefreshQueue"/> 时调用: 下降前的值只在这里读写。</summary>
+    private void SwitchRefreshForPower(bool onAc)
+    {
+        // 排在前面的任务还在等显示接口时供电可能又变了; 现在的供电与这次变化对不上的不用再做, 后面有对应的任务
+        if (Battery.Read() is { OnAc: var now } && now != onAc)
+            return;
+        var current = Display.CurrentRefreshRate();
+        if (!onAc)
+        {
+            var before = current > 0 && current != App.Config.BatteryRefreshRate ? current : _refreshBeforeBattery;
+            var step = Display.SetRefreshRate(App.Config.BatteryRefreshRate);
+            _refreshBeforeBattery = before;
+            _pendingUi.Enqueue(() => AppendLog($"已改为电池供电: {StepText(step)}"));
+        }
+        else if (_refreshBeforeBattery is { } restore)
+        {
+            var step = Display.SetRefreshRate(restore);
+            // 没有恢复成功时保留下降前的值, 下次回到交流供电还会再试
+            if (step.Ok)
+                _refreshBeforeBattery = null;
+            _pendingUi.Enqueue(() => AppendLog($"已接回适配器: {StepText(step)}"));
+        }
     }
 
     private static string StepText(ActionStep step) => step.Ok ? step.Detail ?? step.Title : $"{step.Title} 未生效 ← {step.Detail}";
@@ -859,26 +871,26 @@ SaveConfig();
         }
     }
 
-    private void Refresh_Click(object sender, RoutedEventArgs e)
+    private async void Refresh_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is ToggleButton { Tag: uint hz })
-        {
-            var step = Display.SetRefreshRate(hz);
-            if (!step.Ok)
-                AppendLog($"刷新率 {hz} Hz 没有设置成功: {StepText(step)}");
-        }
+        if (sender is not ToggleButton { Tag: uint hz })
+            return;
+        // 查显示配置有时要等驱动切换内屏的走线或移除显卡结束才返回, 不能占着界面的线程
+        var step = await System.Threading.Tasks.Task.Run(() => Display.SetRefreshRate(hz));
+        if (!step.Ok)
+            AppendLog($"刷新率 {hz} Hz 没有设置成功: {StepText(step)}");
     }
 
-    private void Charge_Click(object sender, RoutedEventArgs e)
+    private async void Charge_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not ToggleButton { Tag: string tag } || !int.TryParse(tag, out var limit))
             return;
-        var step = limit switch
+        var step = await System.Threading.Tasks.Task.Run(() => limit switch
         {
             70 => Bios.SetChargeMode(1, 40, 70),
             90 => Bios.SetChargeMode(2, 70, 90),
             _ => Bios.SetChargeMode(3, 95, 100),
-        };
+        });
         if (!step.Ok)
             AppendLog($"充电上限 {limit}% 没有设置成功: {StepText(step)}");
     }
@@ -925,16 +937,27 @@ SaveConfig();
         }
         if (App.Monitor.Nvidia is not { } nvidia)
             return;
+        var failed = false;
         if (ClockScale.ToMhz((int)ClockSlider.Value) is { } mhz && !nvidia.IsClockLocked)
         {
             var step = nvidia.SetLockedClocks(mhz);
             AppendLog($"独显重新在位: {StepText(step)}");
-            // 读数能读到了, 驱动接受设置还要再晚几秒; 放弃之后上限就一直不恢复, 所以隔几秒再试
-            if (!step.Ok && --_gpuReturnAttempts > 0)
-                _gpuMissing = true;
+            failed = !step.Ok;
         }
         if (nvidia.PowerLimitAdjustable && (int)PowerSlider.Value is >= 5 and var watts)
-            nvidia.SetPowerLimit(watts);
+        {
+            var step = nvidia.SetPowerLimit(watts);
+            if (!step.Ok)
+                AppendLog($"独显重新在位: {StepText(step)}");
+            failed |= !step.Ok;
+        }
+        if (!failed)
+            return;
+        // 读数能读到了, 驱动接受设置还要再晚几秒; 放弃之后上限就一直不恢复, 所以隔几秒再试
+        if (--_gpuReturnAttempts > 0)
+            _gpuMissing = true;
+        else
+            AppendLog("独显接回后频率上限或功耗墙没有下发成功, 不再自动重试: 拖一下滑条重新下发");
     }
 
     private void ResetGpu_Click(object sender, RoutedEventArgs e)
@@ -1282,17 +1305,25 @@ SaveConfig();
             AppendLog($"驱动下载: {update.State.Entry.Label} {update.Offer.Version}, {package.Size:N0} 字节, 签名校验通过");
             button.Content = "安装…";
             var (step, outcome) = await DriverInstaller.RunAsync(update, package);
-            if (!step.Ok || outcome is null)
+            if (!step.Ok)
             {
                 ShowDriverHint(step.Detail ?? "没有装上", danger: true);
                 return;
             }
+            // 演练不运行安装程序, 所以没有结果; 流程走到底就算走通
+            if (step.State == StepState.DryRun)
+            {
+                ShowDriverHint($"演练: 没有运行 {update.State.Entry.Label} 的安装程序", danger: false);
+                return;
+            }
+            if (outcome is null)
+            {
+                ShowDriverHint("没有装上", danger: true);
+                return;
+            }
             refresh = true;
             _driverRebootPending |= outcome.RebootRequired;
-            if (step.State == StepState.DryRun)
-                ShowDriverHint($"演练: 没有运行 {update.State.Entry.Label} 的安装程序", danger: false);
-            else
-                ShowDriverHint($"已安装 {update.State.Entry.Label} {update.Offer.Version}{(outcome.RebootRequired ? ", 要重启后生效" : string.Empty)}", danger: false, warning: outcome.RebootRequired);
+            ShowDriverHint($"已安装 {update.State.Entry.Label} {update.Offer.Version}{(outcome.RebootRequired ? ", 要重启后生效" : string.Empty)}", danger: false, warning: outcome.RebootRequired);
         }
         catch (Exception error)
         {

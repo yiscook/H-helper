@@ -55,7 +55,7 @@ public sealed class TierService
         }
         catch (Exception e)
         {
-            return OpResult<TierProfile>.With(Outcome.Failed, $"「{profile.Name}」没有应用成功: {e.Message}。详见日志", profile);
+            return OpResult<TierProfile>.With(Outcome.Failed, $"「{profile.Name}」没有应用成功: {e.Message}。详见日志", profile, cause: e.Message);
         }
     }
 
@@ -71,7 +71,7 @@ public sealed class TierService
         }
         catch (Exception e)
         {
-            return OpResult.Of(Outcome.Failed, e.Message);
+            return OpResult.Of(Outcome.Failed, e.Message, cause: e.Message);
         }
     }
 
@@ -97,7 +97,7 @@ public sealed class TierService
         }
         catch (Exception e)
         {
-            return OpResult.Of(Outcome.Failed, $"恢复自动没有完成: {e.Message}。详见日志");
+            return OpResult.Of(Outcome.Failed, $"恢复自动没有完成: {e.Message}。详见日志", cause: e.Message);
         }
     }
 
@@ -119,7 +119,7 @@ public sealed class TierService
         }
         catch (Exception e)
         {
-            return OpResult.Of(Outcome.Failed, $"自定义风扇没有设置成功: {e.Message}");
+            return OpResult.Of(Outcome.Failed, $"自定义风扇没有设置成功: {e.Message}", cause: e.Message);
         }
     }
 

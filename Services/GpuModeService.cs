@@ -53,7 +53,7 @@ public sealed class GpuModeService
         }
         catch (Exception e)
         {
-            return OpResult.Of(Outcome.Failed, $"显卡模式没有切换: {e.Message}");
+            return OpResult.Of(Outcome.Failed, $"显卡模式没有切换: {e.Message}", cause: e.Message);
         }
     }
 }

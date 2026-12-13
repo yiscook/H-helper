@@ -46,6 +46,9 @@ public static class GpuCommand
             foreach (var step in plan.Steps)
                 lines.Add("  将执行: " + step);
             var result = host.GpuModes.SwitchAsync(target, snapshot).GetAwaiter().GetResult();
+            // 操作中途出了异常: 结果文件照旧写成“失败: 原因”, 不用服务层整理过的那句话
+            if (result.Cause is { } cause)
+                throw new InvalidOperationException(cause);
             succeeded = result.Outcome is Outcome.Done or Outcome.DryRun;
             lines.Add($"  结果: {result.Outcome switch { Outcome.Done => "已切换", Outcome.Partial => "只完成了一部分(见上面的提示)", Outcome.DryRun => "演练完成, 未写入", _ => "没有切换, 见上面的提示" }}");
             if (!ActionGate.DryRun)

@@ -50,8 +50,9 @@ public static class TierCommand
             else
             {
                 var result = host.Tiers.ApplyAsync(profile.Tier, battery: battery).GetAwaiter().GetResult();
-                if (result.Outcome == Outcome.Failed && result.Details.Count == 0)
-                    throw new InvalidOperationException(result.Message);
+                // 操作中途出了异常: 结果文件照旧写成“失败: 原因”, 不用服务层整理过的那句话
+                if (result.Cause is { } cause)
+                    throw new InvalidOperationException(cause);
                 var note = result.Notes.FirstOrDefault() is { } firmwareNote ? $"  ({firmwareNote})" : string.Empty;
                 var failed = result.Details.Count > 0 ? "  没有成功的步骤: " + string.Join("、", result.Details) : string.Empty;
                 lines.Add($"  结果: {result.Outcome switch { Outcome.Done => "Applied", Outcome.Skipped => "Ignored", var other => other.ToString() }}{note}{failed}");

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 
 namespace HHelper.Core;
@@ -70,6 +71,9 @@ internal static class PowerNative
     internal static extern uint PowerReadDCValueIndex(IntPtr root, ref Guid scheme, ref Guid subgroup, ref Guid setting, out uint value);
 
     [DllImport("powrprof.dll")]
+    internal static extern uint PowerReadFriendlyName(IntPtr root, ref Guid scheme, IntPtr subgroup, IntPtr setting, IntPtr buffer, ref uint bufferSize);
+
+    [DllImport("powrprof.dll")]
     internal static extern uint PowerWriteACValueIndex(IntPtr root, ref Guid scheme, ref Guid subgroup, ref Guid setting, uint value);
 
     [DllImport("powrprof.dll")]
@@ -127,7 +131,15 @@ public static class PowerSettings
         }
     }
 
-    public static string SchemeName(Guid scheme)
+    /// <summary>缓冲为空地问方案的名字时, 本机回 0 并给出需要的字节数; 文档写的是回这个值。两种都当作问到了。</summary>
+    private const uint ErrorMoreData = 234;
+
+    /// <summary>电源方案的名字。Windows 自带的三个方案是固定的; 厂商添加的方案从系统读一次后记住, 它们的 GUID 随厂商软件的重装而变。</summary>
+    private static readonly ConcurrentDictionary<Guid, string> SchemeNames = new();
+
+    public static string SchemeName(Guid scheme) => SchemeNames.GetOrAdd(scheme, ReadSchemeName);
+
+    private static string ReadSchemeName(Guid scheme)
     {
         if (scheme == new Guid("{381B4222-F694-41F0-9685-FF5BB260DF2E}"))
             return "平衡";
@@ -135,9 +147,21 @@ public static class PowerSettings
             return "高性能";
         if (scheme == new Guid("{A1841308-3541-4FAB-BC81-F71556F20B4A}"))
             return "节能";
-        if (scheme == new Guid("{DB3B1FAC-A122-499C-8461-E9287E325A0A}"))
-            return "荣耀高性能";
-        return scheme.ToString();
+        var size = 0u;
+        var asked = PowerNative.PowerReadFriendlyName(IntPtr.Zero, ref scheme, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, ref size);
+        if (size < 2 || asked != 0 && asked != ErrorMoreData)
+            return scheme.ToString();
+        var buffer = Marshal.AllocHGlobal((int)size);
+        try
+        {
+            var result = PowerNative.PowerReadFriendlyName(IntPtr.Zero, ref scheme, IntPtr.Zero, IntPtr.Zero, buffer, ref size);
+            var name = result == 0 ? Marshal.PtrToStringUni(buffer) : null;
+            return string.IsNullOrWhiteSpace(name) ? scheme.ToString() : name;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
     }
 
     private static void Check(uint hr, string what)

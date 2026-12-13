@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -13,26 +12,17 @@ using HHelper.Tray;
 
 namespace HHelper.UI;
 
-/// <summary>操作记录的一条。</summary>
-public sealed record LogEntry(string Time, string Mark, string Text, Brush MarkBrush)
-{
-    public override string ToString() => $"[{Time}] [{Mark}] {Text}";
-}
-
 public partial class MainWindow : Window
 {
     private const int TrayGap = 10;
+    /// <summary>留给界面快照的日志行数上限。</summary>
     private const int MaxLogEntries = 400;
-
-    private static readonly Brush MarkDone = new SolidColorBrush(Color.FromRgb(0x3D, 0xDC, 0x97));
-    private static readonly Brush MarkDryRun = new SolidColorBrush(Color.FromRgb(0xF5, 0xB8, 0x5C));
-    private static readonly Brush MarkFailed = new SolidColorBrush(Color.FromRgb(0xF0, 0x70, 0x5A));
-    private static readonly Brush MarkInfo = new SolidColorBrush(Color.FromRgb(0x60, 0xA5, 0xFA));
 
     /// <summary>取自管家遥测统计的差值: 电池供电、相同 CPU 负载下, 独显在位比弹出多耗的整机功率。</summary>
 
     private readonly TrayIcon _tray;
-    private readonly ObservableCollection<LogEntry> _log = new();
+    /// <summary>日志行的文本。面板不显示日志; 界面快照不写日志文件, 只能从这里取。</summary>
+    private readonly List<string> _log = new();
     private readonly DispatcherTimer _sliderDebounce;
     private readonly DispatcherTimer _gpuReturn;
     private HardwareSnapshot? _latest;
@@ -41,11 +31,53 @@ public partial class MainWindow : Window
     private int _enforcedLimitAtStart;
     private DateTime _lastManagerCheck = DateTime.MinValue;
     private string[] _managerProcesses = Array.Empty<string>();
+    /// <summary>在途的管家进程查询; 读到结果后清空。</summary>
+    private System.Threading.Tasks.Task<string[]>? _managerQuery;
     private bool? _lastOnAc;
     private uint? _refreshBeforeBattery;
 
     /// <summary>上一次快照里独显读不到; 由读不到变为读得到时, 需要把频率上限重新下发给驱动。</summary>
     private bool _gpuMissing;
+    /// <summary>独显接回后重新下发频率上限的剩余次数。</summary>
+    private int _gpuReturnAttempts = GpuReturnAttempts;
+    /// <summary>独显接回后重新下发频率上限的总次数, 每次隔几秒。</summary>
+    private const int GpuReturnAttempts = 3;
+
+    /// <summary>后台线程送来的最新快照; 后台线程只写, 界面的线程取走后清空。</summary>
+    private HardwareSnapshot? _pendingSnapshot;
+
+    /// <summary>后台线程要界面做的事, 按放下的先后顺序执行。</summary>
+    private readonly System.Collections.Concurrent.ConcurrentQueue<Action> _pendingUi = new();
+
+    /// <summary>界面线程取走后台线程送来的东西的窗口定时器。</summary>
+    private const uint PumpTimerId = 1;
+    private const uint PumpMilliseconds = 200;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern UIntPtr SetTimer(IntPtr window, uint id, uint milliseconds, IntPtr callback);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool KillTimer(IntPtr window, uint id);
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        SetTimer(handle, PumpTimerId, PumpMilliseconds, IntPtr.Zero);
+        System.Windows.Interop.HwndSource.FromHwnd(handle)?.AddHook(PumpHook);
+    }
+
+    /// <summary>WM_TIMER: 定时器消息由界面线程自己的消息循环在空闲时给出, 不需要别的线程来唤醒。</summary>
+    private IntPtr PumpHook(IntPtr window, int message, IntPtr wparam, IntPtr lparam, ref bool handled)
+    {
+        if (message == 0x0113 && (uint)wparam == PumpTimerId)
+        {
+            if (Interlocked.Exchange(ref _pendingSnapshot, null) is { } snapshot)
+                Render(snapshot);
+            while (_pendingUi.TryDequeue(out var action))
+                action();
+        }
+        return IntPtr.Zero;
+    }
 
     /// <summary>界面首次布局完成, 此后窗口位置才可用。</summary>
     public event Action? Ready;
@@ -55,18 +87,11 @@ public partial class MainWindow : Window
         InitializeComponent();
         _tray = tray;
         MaxHeight = SystemParameters.WorkArea.Height - TrayGap * 2;
-        LogList.ItemsSource = _log;
-        if (ActionGate.DryRun)
-        {
-            LogExpander.IsExpanded = true;
-            AppendLog("演练模式: 所有写操作只记录不执行。");
-        }
-        else
-        {
-            AppendLog("档位、显卡模式、自定义风扇、刷新率、充电上限与频率上限的改动会直接下发到硬件。");
-        }
+        AppendLog(ActionGate.DryRun
+            ? "演练模式: 所有写操作只记录不执行。"
+            : "档位、显卡模式、自定义风扇、刷新率、充电上限与频率上限的改动会直接下发到硬件。");
         if (LogBook.Enabled)
-            AppendLog($"操作记录同时写入 {LogBook.FilePath}");
+            AppendLog($"日志文件: {LogBook.FilePath}");
         if (App.Config.LoadNote is { } loadNote)
             AppendLog(loadNote);
 
@@ -86,14 +111,18 @@ public partial class MainWindow : Window
             if (Dispatcher.CheckAccess())
                 AppendStep(step);
             else
-                Dispatcher.BeginInvoke(() => AppendStep(step));
+                _pendingUi.Enqueue(() => AppendStep(step));
         };
-        App.Monitor.Updated += snapshot => Dispatcher.BeginInvoke(() => Render(snapshot));
-        App.Monitor.Log += text => Dispatcher.BeginInvoke(() => AppendLog(text));
-        App.Modes.Notice += text => Dispatcher.BeginInvoke(() => AppendLog(text));
-        App.GpuModes.Progress += text => Dispatcher.BeginInvoke(() => { _gpuProgress = text; AppendLog(text); });
+        // 后台线程只把要界面做的事放下, 由界面线程的定时器 (PumpHook) 取走: 独显被系统移除的途中,
+        // 从后台线程唤醒界面线程的调用要到移除结束才返回, 面板的采集线程会被它拖住
+        App.Monitor.Updated += snapshot => Volatile.Write(ref _pendingSnapshot, snapshot);
+        App.Monitor.Log += text => _pendingUi.Enqueue(() => AppendLog(text));
+        App.Modes.Notice += text => _pendingUi.Enqueue(() => AppendLog(text));
+        App.GpuModes.Progress += text => _pendingUi.Enqueue(() => { _gpuProgress = text; AppendLog(text); });
         foreach (var note in App.Monitor.StartupNotes)
             AppendLog(note);
+        SourceInitialized += OnSourceInitialized;
+        Closed += (_, _) => KillTimer(new System.Windows.Interop.WindowInteropHelper(this).Handle, PumpTimerId);
 
         _sliderDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
         _sliderDebounce.Tick += (_, _) =>
@@ -131,15 +160,10 @@ public partial class MainWindow : Window
         };
     }
 
-    private void AppendLog(string text)
-    {
-        var entry = ToEntry("信息", text, MarkInfo);
-        _log.Add(entry);
-        LogList.ScrollIntoView(entry);
-        LogBook.Append("[信息] " + text);
-    }
+    /// <summary>记一条日志。面板不显示日志。</summary>
+    private void AppendLog(string text) => AppendToLog("信息", text);
 
-    /// <summary>保存配置; 写不进去时在操作记录里说明, 不影响已经下发的设置。</summary>
+    /// <summary>保存配置; 写不进去时记进日志, 不影响已经下发的设置。</summary>
     private void SaveConfig()
     {
         if (!App.Config.Save())
@@ -148,32 +172,24 @@ public partial class MainWindow : Window
 
     private void AppendStep(ActionStep step)
     {
-        var (mark, brush) = step.State switch
+        var mark = step.State switch
         {
-            StepState.DryRun => ("演练", MarkDryRun),
-            StepState.Failed => ("失败", MarkFailed),
-            _ => ("完成", MarkDone),
+            StepState.DryRun => "演练",
+            StepState.Failed => "失败",
+            _ => "完成",
         };
-        var text = step.Title + (string.IsNullOrEmpty(step.Detail) || step.Detail == step.Title ? string.Empty : $"  ← {step.Detail}");
-        var entry = ToEntry(mark, text, brush);
-        _log.Add(entry);
-        LogList.ScrollIntoView(entry);
+        AppendToLog(mark, step.Title + (string.IsNullOrEmpty(step.Detail) || step.Detail == step.Title ? string.Empty : $"  ← {step.Detail}"));
+    }
+
+    private void AppendToLog(string mark, string text)
+    {
+        if (_log.Count >= MaxLogEntries)
+            _log.RemoveAt(0);
+        _log.Add($"[{DateTime.Now:HH:mm:ss}] [{mark}] {text}");
         LogBook.Append($"[{mark}] {text}");
     }
 
-    private LogEntry ToEntry(string mark, string text, Brush brush)
-    {
-        TrimLog();
-        return new LogEntry(DateTime.Now.ToString("HH:mm:ss"), mark, text, brush);
-    }
-
-    private void TrimLog()
-    {
-        while (_log.Count >= MaxLogEntries)
-            _log.RemoveAt(0);
-    }
-
-    public IReadOnlyList<LogEntry> LogLines => _log;
+    public IReadOnlyList<string> LogLines => _log;
 
     /// <summary>把窗口当前内容渲染成图片(1.5 倍尺寸)。用于不依赖屏幕捕获的界面留档。</summary>
     public string RenderToPng(string path)
@@ -380,17 +396,24 @@ public partial class MainWindow : Window
         if (!_tierSummaryWritten && App.Modes.CurrentTier is null)
             ShowInheritedTierSummary(s);
         RenderFan(s);
-        if ((DateTime.Now - _lastManagerCheck).TotalSeconds >= 5)
+        // 列出进程的系统调用有时要等独显被移除结束才返回 (见过 160 秒), 所以放在线程池上, 同一时间最多一个在途,
+        // 没有新的结果时沿用上一次的。独显弹出或接入的途中不发起查询
+        if ((DateTime.Now - _lastManagerCheck).TotalSeconds >= 5 && _managerQuery is null && s.Dgpu is not (DgpuState.Ejecting or DgpuState.Inserting))
+        {
+            _lastManagerCheck = DateTime.Now;
+            _managerQuery = System.Threading.Tasks.Task.Run(() => App.RunningManagerProcesses().ToArray());
+        }
+        if (_managerQuery is { IsCompleted: true } done)
         {
             try
             {
-                _managerProcesses = App.RunningManagerProcesses().ToArray();
+                _managerProcesses = done.Result;
             }
             catch (Exception)
             {
                 _managerProcesses = Array.Empty<string>();
             }
-            _lastManagerCheck = DateTime.Now;
+            _managerQuery = null;
         }
         ManagerBadge.Visibility = _managerProcesses.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (s.Battery is { OnAc: var onAc } && _lastOnAc is { } previous && previous != onAc)
@@ -448,7 +471,7 @@ SaveConfig();
     }
 
     /// <summary>
-    /// 固件性能模式被 Fn+P 或别的程序改掉时在操作记录里说明一次。
+    /// 固件性能模式被 Fn+P 或别的程序改掉时记进日志一次。
     /// 档位按钮随后显示的是硬件当前状态对应的档位, 不说明会让人以为它是 H-Helper 切过去的。
     /// </summary>
     private void NoteExternalModeChange(HardwareSnapshot s)
@@ -517,7 +540,7 @@ SaveConfig();
             ? $"现在处于「{App.Modes.Resolve(tier).Name}」档的状态(不是 H-Helper 下发的)。{tail}"
             : s.PerformanceMode is { } mode
                 ? $"现在的状态不属于任何档位(固件{mode.Name()})。{tail}"
-                : "读不到固件的性能模式, 判断不了当前处于哪一档; 原因见操作记录";
+                : "读不到固件的性能模式, 判断不了当前处于哪一档; 原因见日志";
     }
 
     /// <summary>
@@ -567,7 +590,7 @@ SaveConfig();
             return;
         }
         if (result.Outcome == ApplyOutcome.Failed)
-            AppendLog($"自定义风扇没有完全成功: {string.Join("、", result.FailedSteps ?? Array.Empty<string>())}。详见操作记录");
+            AppendLog($"自定义风扇没有完全成功: {string.Join("、", result.FailedSteps ?? Array.Empty<string>())}。详见日志");
         if (result.FirmwareNote is { } note)
             AppendLog($"自定义风扇: {note}");
         if (_latest is { } snapshot)
@@ -607,28 +630,39 @@ SaveConfig();
     {
         if (ActionGate.DryRun || App.Config.BatteryRefreshRate == 0)
             return;
-        try
+        // 查显示配置有时要等驱动切换内屏的走线或移除显卡结束才返回, 所以放在线程池上做, 结果交回界面的线程记进日志
+        System.Threading.Tasks.Task.Run(() =>
         {
-            var current = Display.CurrentRefreshRate();
-            if (!onAc)
+            try
             {
-                if (current > 0 && current != App.Config.BatteryRefreshRate)
-                    _refreshBeforeBattery = current;
-                AppendLog($"已改为电池供电: {StepText(Display.SetRefreshRate(App.Config.BatteryRefreshRate))}");
+                var current = Display.CurrentRefreshRate();
+                if (!onAc)
+                {
+                    var before = current > 0 && current != App.Config.BatteryRefreshRate ? current : _refreshBeforeBattery;
+                    var step = Display.SetRefreshRate(App.Config.BatteryRefreshRate);
+                    _pendingUi.Enqueue(() =>
+                    {
+                        _refreshBeforeBattery = before;
+                        AppendLog($"已改为电池供电: {StepText(step)}");
+                    });
+                }
+                else if (_refreshBeforeBattery is { } restore)
+                {
+                    var step = Display.SetRefreshRate(restore);
+                    _pendingUi.Enqueue(() =>
+                    {
+                        AppendLog($"已接回适配器: {StepText(step)}");
+                        // 没有恢复成功时保留下降前的值, 下次回到交流供电还会再试
+                        if (step.Ok)
+                            _refreshBeforeBattery = null;
+                    });
+                }
             }
-            else if (_refreshBeforeBattery is { } restore)
+            catch (Exception e)
             {
-                var step = Display.SetRefreshRate(restore);
-                AppendLog($"已接回适配器: {StepText(step)}");
-                // 没有恢复成功时保留下降前的值, 下次回到交流供电还会再试
-                if (step.Ok)
-                    _refreshBeforeBattery = null;
+                _pendingUi.Enqueue(() => AppendLog($"刷新率自动切换失败: {e.Message}"));
             }
-        }
-        catch (Exception e)
-        {
-            AppendLog($"刷新率自动切换失败: {e.Message}");
-        }
+        });
     }
 
     private static string StepText(ActionStep step) => step.Ok ? step.Detail ?? step.Title : $"{step.Title} 未生效 ← {step.Detail}";
@@ -653,9 +687,9 @@ SaveConfig();
         }
         catch (Exception e)
         {
-            // 供电变化时的自动切档与启动恢复没有人在等结果, 失败必须落到操作记录里
+            // 供电变化时的自动切档与启动恢复没有人在等结果, 失败必须记进日志
             AppendLog($"「{profile.Name}」没有应用成功: {e.Message}");
-            ShowSummary($"「{profile.Name}」没有应用成功: {e.Message}。详见操作记录", (Brush)FindResource("Danger"));
+            ShowSummary($"「{profile.Name}」没有应用成功: {e.Message}。详见日志", (Brush)FindResource("Danger"));
             return;
         }
         if (result.Outcome == ApplyOutcome.Ignored)
@@ -685,7 +719,7 @@ SaveConfig();
                 emphasis = (Brush)FindResource("Warn");
                 break;
             case ApplyOutcome.Failed:
-                head = $"「{profile.Name}」已下发, 但有步骤没有成功: {string.Join("、", result.FailedSteps ?? Array.Empty<string>())}。详见操作记录";
+                head = $"「{profile.Name}」已下发, 但有步骤没有成功: {string.Join("、", result.FailedSteps ?? Array.Empty<string>())}。详见日志";
                 emphasis = (Brush)FindResource("Danger");
                 break;
             case ApplyOutcome.DryRun:
@@ -715,7 +749,7 @@ SaveConfig();
             TierSummary.Foreground = emphasis;
     }
 
-    /// <summary>交还给固件管理, 结果写进档位说明与操作记录; 面板按钮与托盘菜单共用。</summary>
+    /// <summary>交还给固件管理, 结果写进档位说明与日志; 面板按钮与托盘菜单共用。</summary>
     public async Task RestoreAutomaticAsync()
     {
         ApplyResult result;
@@ -726,7 +760,7 @@ SaveConfig();
         catch (Exception e)
         {
             AppendLog($"恢复自动没有完成: {e.Message}");
-            ShowSummary($"恢复自动没有完成: {e.Message}。详见操作记录", (Brush)FindResource("Danger"));
+            ShowSummary($"恢复自动没有完成: {e.Message}。详见日志", (Brush)FindResource("Danger"));
             return;
         }
         var failed = string.Join("、", result.FailedSteps ?? Array.Empty<string>());
@@ -736,7 +770,7 @@ SaveConfig();
                 ShowSummary("演练「恢复自动」: 切到固件的智能模式, 解除 4060 频率锁定。处理器电源设置、电源滑块与档位里的风扇表保持不变", null);
                 break;
             case ApplyOutcome.Failed:
-                ShowSummary($"恢复自动没有完全完成: {failed}。详见操作记录", (Brush)FindResource("Danger"));
+                ShowSummary($"恢复自动没有完全完成: {failed}。详见日志", (Brush)FindResource("Danger"));
                 break;
             case ApplyOutcome.Partial:
                 ShowSummary($"恢复自动只应用了一部分: 固件的性能模式没有切换, {result.FirmwareNote}。4060 频率锁定已解除(独显不在位时无需解除)", (Brush)FindResource("Warn"));
@@ -832,6 +866,7 @@ SaveConfig();
         if (s.Nvidia is null)
         {
             _gpuMissing = true;
+            _gpuReturnAttempts = GpuReturnAttempts;
             return;
         }
         if (!_gpuMissing)
@@ -851,7 +886,13 @@ SaveConfig();
         if (App.Monitor.Nvidia is not { } nvidia)
             return;
         if (ClockScale.ToMhz((int)ClockSlider.Value) is { } mhz && !nvidia.IsClockLocked)
-            AppendLog($"独显重新在位: {StepText(nvidia.SetLockedClocks(mhz))}");
+        {
+            var step = nvidia.SetLockedClocks(mhz);
+            AppendLog($"独显重新在位: {StepText(step)}");
+            // 读数能读到了, 驱动接受设置还要再晚几秒; 放弃之后上限就一直不恢复, 所以隔几秒再试
+            if (!step.Ok && --_gpuReturnAttempts > 0)
+                _gpuMissing = true;
+        }
         if (nvidia.PowerLimitAdjustable && (int)PowerSlider.Value is >= 5 and var watts)
             nvidia.SetPowerLimit(watts);
     }

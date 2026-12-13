@@ -370,6 +370,14 @@ public sealed class NvmlLibrary : IDisposable
         }
     }
 
+    /// <summary>库已初始化, 并且手里有设备的句柄。</summary>
+    public bool IsPrepared => _initialized && _handle != IntPtr.Zero;
+
+    /// <summary>
+    /// 只让库初始化并取设备的句柄, 不读数。独显刚接回的一两秒里库初始化不了, 这时抛 NvmlException。
+    /// </summary>
+    public void Prepare() => EnsureDevice();
+
     public NvGpuState Sample()
     {
         EnsureDevice();

@@ -349,6 +349,17 @@ public static class Display
         return vendors.Count == 1 ? vendors[0] : null;
     }
 
+    /// <summary>
+    /// 同上, 供反复读取的场合。独显正在弹出或接入时不查显示配置, 返回 null: 显卡被系统移除的途中, 查询要等到移除结束才返回
+    /// (见过两分半钟), 会把轮询和命令行拖住。调用方这时沿用上一次的值。
+    /// </summary>
+    public static DisplayAdapterVendor? InternalPanelVendor(DgpuState dgpu) =>
+        dgpu is DgpuState.Ejecting or DgpuState.Inserting ? null : InternalPanelVendor();
+
+    /// <summary>同 <see cref="CurrentRefreshRate()"/>; 独显正在弹出或接入时不查显示配置, 返回 0。</summary>
+    public static uint CurrentRefreshRate(DgpuState dgpu) =>
+        dgpu is DgpuState.Ejecting or DgpuState.Inserting ? 0 : CurrentRefreshRate();
+
     private static RawPath? ActiveMainDisplay(List<RawPath> paths) =>
         paths.FirstOrDefault(p => p.Path.IsActive && p.SourceName.Length > 0 && p.Vendor != DisplayAdapterVendor.Other);
 

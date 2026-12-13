@@ -43,11 +43,16 @@ public static class Battery
 
     private static BatteryDevice? _device;
     private static bool _deviceRejected;
+    private static int _deviceFailures;
+    /// <summary>本进程里电池设备读出过数据。</summary>
+    private static bool _deviceRead;
+    /// <summary>电池设备连续读不出数据的次数上限, 面板上约合五分钟; 到了这个次数就改用 WMI。</summary>
+    private const int DeviceFailureLimit = 300;
     private static int _fullCharged, _designed;
     private static DateTime _capacityReadAt = DateTime.MinValue;
     private static readonly object Gate = new();
 
-    /// <summary>查询失败时返回 null; 本机没有电池类或 WMI 服务不可用都属于这种情况。</summary>
+    /// <summary>查询失败时返回 null; 本机没有电池类, 或电池设备连续读不出数据, 都属于这种情况。</summary>
     public static BatteryState? Read()
     {
         try
@@ -58,10 +63,17 @@ public static class Battery
                 {
                     _device ??= BatteryDevice.Open();
                     if (_device?.Read() is { } state)
+                    {
+                        _deviceFailures = 0;
+                        _deviceRead = true;
                         return state;
-                    // 设备读不出可用的数据: 每秒重试它没有意义, 之后只用 WMI
+                    }
                     _device?.Dispose();
                     _device = null;
+                    // 读出过数据之后又读不出: 独显被移除或接入的途中会这样。这时不去问 WMI, 它要等设备变化结束才返回,
+                    // 会把轮询拖住一两分钟; 连续读不出够久才改用 WMI。一次都没读出过数据的设备不重试, 直接用 WMI
+                    if (_deviceRead && ++_deviceFailures < DeviceFailureLimit)
+                        return null;
                     _deviceRejected = true;
                 }
             }
@@ -221,7 +233,7 @@ internal sealed class BatteryDevice : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool DeviceIoControl(SafeFileHandle device, uint code, ref Query input, int inputSize, out Information output, int outputSize, out int returned, IntPtr overlapped);
+    private static extern bool DeviceIoControl(SafeFileHandle device, uint code, ref Query input, int inputSize, IntPtr output, int outputSize, out int returned, IntPtr overlapped);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -230,6 +242,8 @@ internal sealed class BatteryDevice : IDisposable
     private readonly SafeFileHandle _device;
     private bool _capacityRead;
     private int _fullCharged, _designed;
+    /// <summary>查询电池信息时的输出缓冲; 本机驱动回 36 字节, 留出余量。</summary>
+    private const int InformationBuffer = 64;
 
     private BatteryDevice(SafeFileHandle device) => _device = device;
 
@@ -282,12 +296,23 @@ internal sealed class BatteryDevice : IDisposable
         {
             var query = new Query { Tag = tag };
             var size = Marshal.SizeOf<Information>();
-            if (!DeviceIoControl(_device, QueryInformation, ref query, Marshal.SizeOf<Query>(), out var information, size, out var returned, IntPtr.Zero)
-                || returned < size || (information.Capabilities & CapacityRelative) != 0)
-                return null;
-            _designed = (int)information.DesignedCapacity;
-            _fullCharged = (int)information.FullChargedCapacity;
-            _capacityRead = true;
+            // 驱动回给的信息比 BATTERY_INFORMATION 多 8 个字节: 缓冲只按结构体的大小给, 会被它按数据不足拒绝
+            var buffer = Marshal.AllocHGlobal(InformationBuffer);
+            try
+            {
+                if (!DeviceIoControl(_device, QueryInformation, ref query, Marshal.SizeOf<Query>(), buffer, InformationBuffer, out var returned, IntPtr.Zero) || returned < size)
+                    return null;
+                var information = Marshal.PtrToStructure<Information>(buffer);
+                if ((information.Capabilities & CapacityRelative) != 0)
+                    return null;
+                _designed = (int)information.DesignedCapacity;
+                _fullCharged = (int)information.FullChargedCapacity;
+                _capacityRead = true;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
         }
         // 速率的符号随机型而异, 充放电按 PowerState 的位判断
         var wait = new WaitStatus { Tag = tag };

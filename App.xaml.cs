@@ -78,7 +78,7 @@ public partial class App : Application
             ActionGate.DryRun = args.Contains("--dry");
             Config.Persist = false;
             LogBook.Enabled = false;
-            Shutdown(Command(() => GpuCommand.Run(args)));
+            CommandOffUiThread(() => GpuCommand.Run(args));
             return;
         }
 
@@ -205,6 +205,32 @@ public partial class App : Application
         var index = Array.IndexOf(args, name);
         return index >= 0 && index + 1 < args.Length && !args[index + 1].StartsWith("--") ? args[index + 1] : null;
     }
+
+    /// <summary>
+    /// 在线程池线程上执行命令行任务, 由那个线程结束进程; 界面的线程不参与, 停在一个不会触发的等待里。
+    /// 界面的线程带着消息队列: 独显被系统移除的途中, 它一从等待中被唤醒就去处理窗口消息, 到移除结束才返回,
+    /// 在它上面等任务, 结果会晚两三分钟写出。Shutdown 只能由界面的线程调用, 所以这里不走界面的退出流程。
+    /// </summary>
+    private void CommandOffUiThread(Func<bool> task)
+    {
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            var code = 2;
+            try
+            {
+                code = Command(task);
+            }
+            finally
+            {
+                TerminateProcess(new IntPtr(-1), (uint)code);
+            }
+        });
+        using var never = new ManualResetEvent(false);
+        never.WaitOne();
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool TerminateProcess(IntPtr process, uint exitCode);
 
     /// <summary>
     /// 运行一个命令行任务并给出退出码: 0 成功, 1 没有完全成功, 2 任务抛出了异常。

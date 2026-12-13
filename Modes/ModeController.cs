@@ -376,12 +376,12 @@ public sealed class ModeController
             {
                 _fanRetries++;
                 if (WriteCustomFan(null, null).Count > 0)
-                    Notice?.Invoke("已离开 HUNTER 模式, 但风扇表没有交还给固件的默认表; 详见操作记录");
+                    Notice?.Invoke("已离开 HUNTER 模式, 但风扇表没有交还给固件的默认表; 详见日志");
             }
         }
         catch (Exception e)
         {
-            // 这里没有人等待结果, 原因只能写进操作记录
+            // 这里没有人等待结果, 原因只能记进日志
             Notice?.Invoke($"自定义风扇: {e.Message}");
         }
         finally

@@ -63,6 +63,17 @@ public sealed class HardwareMonitor : IDisposable
     private readonly CpuPowerMeter? _cpuMeter;
     private Task? _loop;
     private DateTime _lastSlowPoll = DateTime.MinValue;
+    /// <summary>本次运行里读到过独显不在位、正在弹出或接入; 之后读它的读数之前要先让读数库重新准备好。</summary>
+    private bool _gpuLeft;
+    /// <summary>独显离开过之后, 读数库最近一次准备好的时刻; 还没准备好时为 null。</summary>
+    private DateTime? _nvmlReadyAt;
+    /// <summary>
+    /// 读数库重新准备好之后, 再过这么多秒才读数: 准备好之后第 1 秒与第 3 秒的那次读数见过让进程直接结束
+    /// (各两次, 托管代码接不住), 更晚的没有见过。
+    /// </summary>
+    private const int NvmlSettleSeconds = 5;
+    /// <summary>在途的显示配置查询; 读到结果后清空。</summary>
+    private Task<(DisplayAdapterVendor? Vendor, uint Refresh)>? _displayQuery;
     private int _biosFailures;
     private DateTime _biosRetryAt = DateTime.MinValue;
     private bool _disposed;
@@ -73,7 +84,7 @@ public sealed class HardwareMonitor : IDisposable
 
     public bool IsElevated { get; }
 
-    /// <summary>构造期间产生的诊断信息: 那时还没有订阅者, 界面建立后读出来写进操作记录。</summary>
+    /// <summary>构造期间产生的诊断信息: 那时还没有订阅者, 界面建立后读出来记进日志。</summary>
     public IReadOnlyList<string> StartupNotes => _startupNotes;
 
     private readonly List<string> _startupNotes = new();
@@ -178,8 +189,42 @@ public sealed class HardwareMonitor : IDisposable
                     Log?.Invoke($"电池状态读取失败: {e.Message}");
                 }
 
+                if (dgpu is DgpuState.Off or DgpuState.Ejecting or DgpuState.Inserting)
+                {
+                    _gpuLeft = true;
+                    // 独显离开系统后它手里的设备句柄随之失效, 驱动也会丢弃本进程下发的频率锁定。
+                    // 采样失败时库会自己失效; 独显不在位时不读数, 所以在这里做
+                    _nvml?.Invalidate();
+                }
+
                 NvGpuState? nvidia = null;
-                _nvml?.TrySample(out nvidia);
+                if (_nvml is { } library)
+                {
+                    if (!_gpuLeft)
+                        library.TrySample(out nvidia);
+                    else if (dgpu is DgpuState.On or DgpuState.OnBusy)
+                    {
+                        // 独显回到在位之后读数库还要一两秒才初始化得了: 没准备好时只做准备, 不读数。
+                        // 每次失败都让库回到未初始化, 下一秒重来
+                        if (!library.IsPrepared)
+                        {
+                            try
+                            {
+                                library.Prepare();
+                                _nvmlReadyAt = now;
+                            }
+                            catch (Exception)
+                            {
+                                library.Invalidate();
+                                _nvmlReadyAt = null;
+                            }
+                        }
+                        // 从库准备好那一刻起等够了才读: 独显离开几秒再接回之后, 库刚就绪的头几秒里读数会让进程直接结束,
+                        // 托管代码接不住这种结束。等多久只取决于库就绪了多久, 与独显接回多久无关
+                        if (library.IsPrepared && _nvmlReadyAt is { } ready && (now - ready).TotalSeconds >= NvmlSettleSeconds)
+                            library.TrySample(out nvidia);
+                    }
+                }
 
                 double? cpuWatts = null;
                 (uint, uint)? limits = null;
@@ -207,15 +252,25 @@ public sealed class HardwareMonitor : IDisposable
                     {
                         overlay = null;
                     }
+                    // 查显示配置有时要等驱动切换内屏的走线或移除显卡结束才返回 (见过 160 秒), 所以放在线程池上, 同一时间最多一个在途,
+                    // 采集循环不等它: 没有新的结果时沿用上一次的值。独显弹出或接入的途中不发起查询
+                    if (_displayQuery is null && dgpu is not (DgpuState.Ejecting or DgpuState.Inserting))
+                        _displayQuery = System.Threading.Tasks.Task.Run(() => (Display.InternalPanelVendor(), Display.CurrentRefreshRate()));
+                }
+                if (_displayQuery is { IsCompleted: true } done)
+                {
                     try
                     {
-                        panelVendor = Display.InternalPanelVendor();
-                        refresh = Display.CurrentRefreshRate();
+                        var (vendor, rate) = done.Result;
+                        panelVendor = vendor;
+                        if (rate > 0)
+                            refresh = rate;
                     }
                     catch (Exception)
                     {
                         panelVendor = null;
                     }
+                    _displayQuery = null;
                 }
 
                 Updated?.Invoke(new HardwareSnapshot(now, biosOk && biosError is null, biosError, cpuTemp, gpuTemp, fan0, fan1, fanTable, odv, performanceMode, dgpu,

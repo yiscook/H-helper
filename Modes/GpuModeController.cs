@@ -62,6 +62,9 @@ public sealed class GpuModeController
     /// <summary>最近一次请求驱动切换走线时, 驱动没有报错、请求也很快返回, 但内屏的显示输出没有变。</summary>
     private bool _driverIgnored;
 
+    /// <summary>等到上限仍然没有返回的那一次驱动调用; 它不参与“等上一次切换收尾”。</summary>
+    private Task? _driverAbandoned;
+
     /// <summary>最近一次切到独显直出的时刻; 0 表示本进程启动以来没有切到过。</summary>
     private long _directEnteredTicks;
 
@@ -344,7 +347,7 @@ public sealed class GpuModeController
                     Report("演练完成, 以上为切换时将执行的动作");
                     return GpuSwitchOutcome.DryRun;
                 }
-                return Fail((_blocked ?? _lastNote) is { } note ? $"切换没有完成: {note}" : "切换没有完成, 请查看操作记录", GpuSwitchOutcome.Failed);
+                return Fail((_blocked ?? _lastNote) is { } note ? $"切换没有完成: {note}" : "切换没有完成, 请查看日志", GpuSwitchOutcome.Failed);
             }
             if (dgpuModeKept)
                 return Fail($"已切到{plan.TargetName}, 但内屏的显示输出没有先切回核显。{_blocked ?? "NVIDIA 驱动没有及时记下新的显示模式"}; 驱动记住的还是独显直出, 独显接回后约半分钟内屏会自己切到独显, 想留在混合就到时再点一次「混合」", GpuSwitchOutcome.Partial);
@@ -426,6 +429,13 @@ public sealed class GpuModeController
                 if (PanelIs(panelVendor))
                     return true;
                 await Task.Delay(200).ConfigureAwait(false);
+            }
+            // 内屏没有按时换边时驱动的接口也会迟迟不返回 (见过超过 4 分钟): 再等一段就放手, 这次调用留在 _driverCall 里
+            if (!call.IsCompleted && await Task.WhenAny(call, Task.Delay(DriverSettleTimeout)).ConfigureAwait(false) != call)
+            {
+                _driverAbandoned = call;
+                Report($"驱动 {DisplayModeTimeout.TotalSeconds + DriverSettleTimeout.TotalSeconds:F0} 秒内没有完成切换内屏的显示输出, 不再等它");
+                return false;
             }
             try
             {
@@ -512,6 +522,11 @@ public sealed class GpuModeController
         if (_driverCall is not { } call)
             return true;
         _driverCall = null;
+        if (call == _driverAbandoned)
+        {
+            Report("驱动上一次切换内屏显示输出的调用还没有返回");
+            return false;
+        }
         if (await Task.WhenAny(call, Task.Delay(DriverSettleTimeout)).ConfigureAwait(false) != call)
         {
             Report($"驱动结束上一次切换的收尾超过了 {DriverSettleTimeout.TotalSeconds:F0} 秒");

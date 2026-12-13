@@ -4,8 +4,8 @@ using System.Text;
 namespace HHelper.Config;
 
 /// <summary>
-/// 操作记录的落盘副本。面板上的记录只保留最近几百条, 排查切换问题时需要更早的记录,
-/// 所以每条记录同时追加到日志文件, 超过大小上限后轮转一次。
+/// 程序日志。面板上每一步操作的标题、执行结果与原因都写在这里, 排查切换问题时要用,
+/// 超过大小上限后轮转一次。
 /// </summary>
 public static class LogBook
 {

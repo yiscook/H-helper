@@ -5,8 +5,8 @@ using System.IO;
 
 namespace HHelper.Core;
 
-/// <summary>安装程序跑完后的结果。</summary>
-public sealed record DriverInstallOutcome(int ExitCode, bool RebootRequired);
+/// <summary>安装程序跑完后的结果。AlreadyCurrent: 本机已是包里的版本, 安装程序没有报成功。</summary>
+public sealed record DriverInstallOutcome(int ExitCode, bool RebootRequired, bool AlreadyCurrent = false);
 
 public static class DriverInstaller
 {
@@ -34,14 +34,17 @@ public static class DriverInstaller
         DriverInstallOutcome? outcome = null;
         var step = await ActionGate.RunAsync($"安装驱动 {update.State.Entry.Label} {update.Offer.Version}", "演练: 不运行安装程序", async () =>
         {
-            outcome = await InstallAsync(update.Offer.Id, package.Installer, packageWantsReboot: package.NeedReboot, token).ConfigureAwait(false);
-            return outcome.RebootRequired ? "安装程序要求重启后生效" : "安装程序正常结束";
+            outcome = await InstallAsync(update, package, token).ConfigureAwait(false);
+            return outcome.AlreadyCurrent ? $"本机已是这一版本 (安装程序退出码 {outcome.ExitCode})"
+                : outcome.RebootRequired ? "安装程序要求重启后生效" : "安装程序正常结束";
         }).ConfigureAwait(false);
         return (step, outcome);
     }
 
-    private static async Task<DriverInstallOutcome> InstallAsync(int id, string installer, bool packageWantsReboot, CancellationToken token)
+    private static async Task<DriverInstallOutcome> InstallAsync(DriverUpdate update, DriverPackage package, CancellationToken token)
     {
+        var id = update.Offer.Id;
+        var installer = package.Installer;
         Process process;
         try
         {
@@ -67,9 +70,13 @@ public static class DriverInstaller
                 throw new InvalidOperationException($"安装程序运行超过 {(int)Timeout.TotalMinutes} 分钟还没有结束, 它仍在运行。等它结束后重新检查驱动", e);
             }
             // 3010 与 1641: 成功, 需要重启
-            if (process.ExitCode is not (0 or 3010 or 1641))
+            var failed = process.ExitCode is not (0 or 3010 or 1641);
+            // 本机已是包里的版本时, 安装脚本里的工具没有设备可更新, 返回非零, 脚本照样把它当失败上报。
+            // 这时不按失败算: 本机确实已是这一版本, 退出码留在结果里
+            var alreadyCurrent = failed && update.State.Version == update.Offer.Version;
+            if (failed && !alreadyCurrent)
                 throw new InvalidOperationException($"安装程序以退出码 {process.ExitCode} 结束。重新检查驱动, 版本没有变化时再装一次; 仍然失败就不要反复安装");
-            return new DriverInstallOutcome(process.ExitCode, packageWantsReboot || process.ExitCode != 0);
+            return new DriverInstallOutcome(process.ExitCode, package.NeedReboot || (!alreadyCurrent && process.ExitCode != 0), alreadyCurrent);
         }
         finally
         {

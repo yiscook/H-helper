@@ -1323,7 +1323,9 @@ SaveConfig();
             }
             refresh = true;
             _driverRebootPending |= outcome.RebootRequired;
-            ShowDriverHint($"已安装 {update.State.Entry.Label} {update.Offer.Version}{(outcome.RebootRequired ? ", 要重启后生效" : string.Empty)}", danger: false, warning: outcome.RebootRequired);
+            ShowDriverHint(outcome.AlreadyCurrent
+                ? $"{update.State.Entry.Label} 已是这一版本{(outcome.RebootRequired ? ", 要重启后生效" : string.Empty)}"
+                : $"已安装 {update.State.Entry.Label} {update.Offer.Version}{(outcome.RebootRequired ? ", 要重启后生效" : string.Empty)}", danger: false, warning: outcome.RebootRequired);
         }
         catch (Exception error)
         {

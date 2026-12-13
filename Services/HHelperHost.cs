@@ -28,7 +28,7 @@ public sealed class HHelperHost : IDisposable
     {
         Config = config;
         Monitor = monitor;
-        var modes = new ModeController(monitor, config);
+        var modes = new ModeController(monitor, config, () => RunningManagerProcesses().Any());
         var gpuModes = new GpuModeController();
         Tiers = new TierService(modes, config, Raise);
         GpuModes = new GpuModeService(gpuModes);

@@ -26,10 +26,24 @@ internal sealed class ModeController
     /// <summary>EC 选中的表与手动档位不一致时的补发次数上限; 用完之后仍不一致, 视为有别的程序在改这张表。</summary>
     private const int MaxFanRetries = 3;
 
+    /// <summary>等别的程序切换活动电源方案, 从发出固件模式切换请求算起的最长时间。</summary>
+    private const int SchemeFollowMs = 3000;
+
+    /// <summary>活动电源方案变化之后, 留给别的程序写入它自己那套处理器设置的余量。</summary>
+    private const int SchemeSettleMs = 700;
+
+    private const int SchemePollMs = 150;
+
     private readonly HardwareMonitor _monitor;
     private readonly AppConfig _config;
+
+    /// <summary>荣耀电脑管家的性能进程是否在运行。只有它会跟着固件模式切换活动电源方案。</summary>
+    private readonly Func<bool> _managerRunning;
     private DateTime _lastApply = DateTime.MinValue;
     private readonly SemaphoreSlim _applyLock = new(1, 1);
+
+    /// <summary>最近一次真实下发的档位里的处理器设置。交还给固件管理后它们仍要留在活动的电源方案上。</summary>
+    private ProcessorSettings? _lastWindows;
 
     /// <summary>手动风扇档位的表已经下发、还没有交还给固件; 离开 HUNTER 模式时据此恢复默认表。演练不改变它。</summary>
     private bool _customFanActive;
@@ -61,10 +75,11 @@ internal sealed class ModeController
     /// </summary>
     public FanLevel? CustomFan => ActionGate.DryRun ? _dryRunFan : _config.CustomFan;
 
-    public ModeController(HardwareMonitor monitor, AppConfig config)
+    public ModeController(HardwareMonitor monitor, AppConfig config, Func<bool> managerRunning)
     {
         _monitor = monitor;
         _config = config;
+        _managerRunning = managerRunning;
         monitor.Updated += WatchCustomFan;
     }
 
@@ -133,6 +148,8 @@ internal sealed class ModeController
                 _lastApply = DateTime.UtcNow;
 
             // 1) 固件的性能模式
+            var firmwareBefore = ReadFirmwareMode();
+            var firmwareAskedAt = DateTime.UtcNow;
             var firmwareNote = profile.Firmware == FirmwareMode.None ? null : await SwitchFirmwareAsync(profile.Firmware, battery, dryRun).ConfigureAwait(false);
 
             var failures = new List<string>();
@@ -166,6 +183,10 @@ internal sealed class ModeController
                 else if (PowerSettings.GetEffectiveOverlay() is { } effective && effective != wanted)
                     Notice?.Invoke($"电源滑块已在“{PowerSettings.OverlayName(wanted)}”, 但系统报告的生效位置是“{PowerSettings.OverlayName(effective)}”; 处理器电源设置不受影响");
             }
+            // 固件模式刚切换过、管家的性能进程在运行时, 它随后会换掉活动电源方案: 等它换完再往下走
+            if (!dryRun && firmwareNote is null && firmwareBefore is { } before && before != profile.Firmware
+                && profile.Firmware != FirmwareMode.None && profile.Windows is { } windows && _managerRunning())
+                await FollowSchemeChangeAsync(windows, firmwareAskedAt, failures).ConfigureAwait(false);
 
             // 3) 独显频率与功耗墙
             if (_monitor.Nvidia is { } nvidia)
@@ -223,6 +244,7 @@ internal sealed class ModeController
             {
                 CurrentTier = tier;
                 _handedOver = false;
+                _lastWindows = profile.Windows;
                 _config.LastTier = tier;
                 if (!_config.Save())
                     Notice?.Invoke($"档位已下发, 但没有保存到配置文件: {_config.SaveError}");
@@ -274,10 +296,10 @@ internal sealed class ModeController
             var watts = Bios.AcWatts();
             if (ReadFirmwareMode() == FirmwareMode.Hunter)
                 failures.AddRange(WriteCustomFan(level, watts));
-            else if (level is null)
-                failures.AddRange(WriteCustomFan(null, watts));
-            else
-                note = "固件不在 HUNTER 模式, 已记住这个选择, 进入 HUNTER 模式后下发";
+                else if (level is null)
+                    failures.AddRange(WriteCustomFan(null, watts));
+                else
+                    note = "固件不在 HUNTER 模式, 已记住这个选择, 进入 HUNTER 模式后下发";
             var outcome = dryRun ? Outcome.DryRun : failures.Count > 0 ? Outcome.Failed : Outcome.Done;
             return new ApplyResult(outcome, note, failures);
         }
@@ -505,6 +527,62 @@ internal sealed class ModeController
     }
 
     /// <summary>
+    /// 固件的性能模式切换后, 荣耀电脑管家的性能进程会把活动电源方案换成它为这个模式准备的方案, 再写入它自己的处理器设置:
+    /// 写在原来那个方案上的值就此不生效。在这里等它换完, 把这组处理器设置重新写入活动的方案 (只写与目标不同的项)。
+    /// 没有完成的步骤名加进 failures。
+    /// </summary>
+    private async Task FollowSchemeChangeAsync(ProcessorSettings windows, DateTime askedAt, List<string> failures)
+    {
+        var scheme = PowerSettings.ActiveScheme();
+        // 管家换方案的时刻从固件切换请求算起; 固件自己切得慢时, 到这里可能已经过了那个时刻, 至少再看一小会儿
+        var until = new[] { askedAt.AddMilliseconds(SchemeFollowMs), DateTime.UtcNow.AddMilliseconds(SchemeSettleMs) }.Max();
+        var changedAt = DateTime.UtcNow.AddMilliseconds(-(SchemeSettleMs + 1000));
+        var rewritten = false;
+        var notWritten = new HashSet<string>();
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(SchemePollMs).ConfigureAwait(false);
+                var now = DateTime.UtcNow;
+                var current = PowerSettings.ActiveScheme();
+                if (current != scheme)
+                {
+                    scheme = current;
+                    changedAt = now;
+                }
+                // 方案刚换过时先等一等: 管家写入它的设置比换方案晚零点几秒
+                if ((now - changedAt).TotalMilliseconds >= SchemeSettleMs)
+                {
+                    var wrote = false;
+                    foreach (var step in PowerSettings.Apply(windows))
+                    {
+                        wrote |= step.Ok;
+                        rewritten |= step.Ok;
+                        if (!step.Ok)
+                            notWritten.Add(step.Title);
+                    }
+                    if (wrote)
+                        changedAt = now;
+                        // 写入之后的一轮里各项都等于目标值: 管家的设置已经落在这次写入之前
+                    else if (rewritten)
+                        break;
+                }
+                if (now >= until)
+                    break;
+            }
+            failures.AddRange(notWritten);
+            if (rewritten)
+                Notice?.Invoke($"活动电源方案被换成「{PowerSettings.SchemeName(scheme)}」, 处理器电源设置已按本档重新写入");
+        }
+        catch (InvalidOperationException e)
+        {
+            failures.Add("处理器电源设置");
+            Notice?.Invoke($"处理器电源设置没有重新写入: {e.Message}");
+        }
+    }
+
+    /// <summary>
     /// 交还给固件管理: 切到智能模式(功耗由固件按负载调度), 解除独显的频率锁定。
     /// 处理器电源设置、电源滑块与档位里的风扇表保持最后一次档位下发的值; 手动选的风扇档位交还给固件的默认表。
     /// </summary>
@@ -514,6 +592,8 @@ internal sealed class ModeController
         try
         {
             var dryRun = ActionGate.DryRun;
+            var firmwareBefore = ReadFirmwareMode();
+            var firmwareAskedAt = DateTime.UtcNow;
             var firmwareNote = await SwitchFirmwareAsync(FirmwareMode.Smart, null, dryRun).ConfigureAwait(false);
             var failures = new List<string>();
             if (_monitor.Nvidia is { } nvidia && nvidia.IsClockLocked && !nvidia.ResetLockedClocks().Ok)
@@ -521,6 +601,10 @@ internal sealed class ModeController
             // 手动选的风扇档位只在 HUNTER 模式下使用, 回到智能模式时把表交还给固件
             if (!dryRun && firmwareNote is null)
                 failures.AddRange(WriteCustomFan(null, null));
+            // 从高能或 HUNTER 切回智能时管家同样会换方案: 交还之后处理器设置仍要留在活动的方案上
+            if (!dryRun && firmwareNote is null && firmwareBefore is { } before && before != FirmwareMode.Smart && _managerRunning()
+                && _lastWindows is { } windows)
+                await FollowSchemeChangeAsync(windows, firmwareAskedAt, failures).ConfigureAwait(false);
             if (!dryRun)
             {
                 CurrentTier = null;

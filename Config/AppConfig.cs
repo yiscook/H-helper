@@ -44,6 +44,9 @@ public sealed class AppConfig
     /// </summary>
     public uint BatteryRefreshRate { get; set; }
 
+    /// <summary>面板启动后向荣耀的更新服务器查一次驱动更新。请求里带设备序列号, 关掉后只在点“检查更新”时才查。</summary>
+    public bool CheckDriversOnStart { get; set; } = true;
+
     /// <summary>接适配器时自动切换到这个档位; null 表示不自动切换。</summary>
     public PerformanceTier? AcTier { get; set; }
 

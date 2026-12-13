@@ -36,6 +36,15 @@ public partial class MainWindow : Window
     private bool? _lastOnAc;
     private uint? _refreshBeforeBattery;
 
+    /// <summary>驱动更新卡片里的一行。固件没有安装按钮。</summary>
+    private sealed record DriverRow(DriverUpdate Update, TextBlock Status, Button? Install);
+
+    private readonly List<DriverRow> _driverRows = new();
+    /// <summary>驱动的检查、下载或安装正在进行。</summary>
+    private bool _driverBusy;
+    /// <summary>这次运行里装过要重启才生效的驱动。</summary>
+    private bool _driverRebootPending;
+
     /// <summary>上一次快照里独显读不到; 由读不到变为读得到时, 需要把频率上限重新下发给驱动。</summary>
     private bool _gpuMissing;
     /// <summary>独显接回后重新下发频率上限的剩余次数。</summary>
@@ -100,6 +109,8 @@ public partial class MainWindow : Window
         RestoreTierCheck.IsChecked = App.Config.RestoreTierOnStart;
         ConfirmGpuCheck.IsChecked = App.Config.ConfirmGpuSwitch;
         BatteryRefreshCheck.IsChecked = App.Config.BatteryRefreshRate > 0;
+        DriverAutoCheck.IsChecked = App.Config.CheckDriversOnStart;
+        DriverSummary.Text = App.Config.CheckDriversOnStart ? "稍后自动检查" : "未检查";
         AcTierBox.ItemsSource = PowerTierChoices(onAc: true);
         BatteryTierBox.ItemsSource = PowerTierChoices(onAc: false);
         AcTierBox.SelectedItem = PowerTierLabel(App.Config.AcTier);
@@ -152,6 +163,17 @@ public partial class MainWindow : Window
             Ready?.Invoke();
             if (App.Config.RestoreTierOnStart && App.Config.LastTier is { } tier && !ActionGate.DryRun)
                 _ = ApplyTierAsync(tier);
+            // 快照模式不写日志文件, 只渲染界面, 也不联网; 启动后等硬件监控先稳定下来再查
+            if (LogBook.Enabled && App.Config.CheckDriversOnStart)
+            {
+                var autoCheck = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+                autoCheck.Tick += async (_, _) =>
+                {
+                    autoCheck.Stop();
+                    await CheckDriversAsync();
+                };
+                autoCheck.Start();
+            }
         };
         SizeChanged += (_, _) =>
         {
@@ -218,6 +240,17 @@ public partial class MainWindow : Window
         await ApplyTierAsync(PerformanceTier.Balanced);
         if (_latest is { } snapshot)
             await App.GpuModes.SwitchAsync(GpuMode.Hybrid, snapshot);
+        // 驱动更新卡片用编的数据渲染一遍: 演示不联网
+        var entries = DriverCatalog.All.GroupBy(entry => entry.Id).ToDictionary(group => group.Key, group => group.First());
+        RenderDrivers(new DriverCheckResult(
+            new[]
+            {
+                new DriverUpdate(new DriverState(entries[16], true, "23.40.0.2"), new DriverOffer(16, "23.140.0.5", "664841", new Uri("https://update.hihonorcdn.com/TDS/data/files/p4/s155/G96/g0/v664841/f1/full/"), "update.hihonorcdn.com")),
+                new DriverUpdate(new DriverState(entries[23], true, "1.15"), new DriverOffer(23, "1.16", "1", new Uri("https://example.invalid/full/"), string.Empty)),
+                new DriverUpdate(new DriverState(entries[39], true, string.Empty), new DriverOffer(39, "1.0.0.10", "2", new Uri("https://example.invalid/full/"), string.Empty)),
+            },
+            new[] { new DriverState(entries[27], true, string.Empty) },
+            Array.Empty<DriverOffer>()));
         AppendLog("演示: 以上为演练模式下的一次完整操作");
     }
 
@@ -1018,5 +1051,140 @@ SaveConfig();
             App.ExitApplication();
         else
             AppendLog("提权被取消或失败; 未提权时读不到 CPU 封装功耗");
+    }
+
+    // ---- 驱动更新 ----
+
+    private async void DriverCheck_Click(object sender, RoutedEventArgs e) => await CheckDriversAsync();
+
+    private void DriverAutoCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingControls)
+            return;
+        App.Config.CheckDriversOnStart = DriverAutoCheck.IsChecked == true;
+        SaveConfig();
+    }
+
+    /// <summary>向更新服务器查一遍, 刷新驱动更新卡片。</summary>
+    private async Task CheckDriversAsync()
+    {
+        if (_driverBusy)
+            return;
+        _driverBusy = true;
+        DriverCheckButton.IsEnabled = false;
+        DriverSummary.Text = "正在检查…";
+        try
+        {
+            var result = await System.Threading.Tasks.Task.Run(() => DriverUpdateCheck.RunAsync(DriverStateReader.Read(), MachineInfo.Read()).GetAwaiter().GetResult());
+            AppendLog($"驱动检查: 服务器有 {result.Offered.Count} 项, 可更新 {result.Updates.Count} 项");
+            RenderDrivers(result);
+        }
+        catch (Exception e)
+        {
+            AppendLog("驱动检查失败: " + e.Message);
+            DriverSummary.Text = "检查失败";
+            ShowDriverHint(e.Message, danger: true);
+        }
+        finally
+        {
+            _driverBusy = false;
+            DriverCheckButton.IsEnabled = true;
+        }
+    }
+
+    private void RenderDrivers(DriverCheckResult result)
+    {
+        DriverListPanel.Children.Clear();
+        _driverRows.Clear();
+        var mono = (FontFamily)FindResource("MonoFont");
+        foreach (var update in result.Updates)
+        {
+            // 固件的更新包怎么安装没有确认过, 这里只提示
+            var firmware = update.State.Entry.Kind == DriverKind.Firmware;
+            var status = new TextBlock
+            {
+                Text = VersionText(update) + (firmware ? "  固件, 需用官方工具" : string.Empty),
+                FontFamily = mono, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center,
+            };
+            var row = new Grid { Margin = new Thickness(2, 4, 0, 0) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var name = new TextBlock { Text = update.State.Entry.Label, VerticalAlignment = VerticalAlignment.Center };
+            Button? install = null;
+            if (!firmware)
+            {
+                install = new Button { Content = "更新", Height = 26, Padding = new Thickness(12, 0, 12, 0), FontSize = 12, Margin = new Thickness(12, 0, 0, 0), Tag = update };
+                install.Click += DriverUpdate_Click;
+            }
+            Grid.SetColumn(status, 1);
+            row.Children.Add(name);
+            row.Children.Add(status);
+            if (install is not null)
+            {
+                Grid.SetColumn(install, 2);
+                row.Children.Add(install);
+            }
+            DriverListPanel.Children.Add(row);
+            _driverRows.Add(new DriverRow(update, status, install));
+        }
+        DriverSummary.Text = result.Updates.Count == 0 ? $"没有可更新的 {DateTime.Now:HH:mm}" : $"{result.Updates.Count} 项可更新";
+        DriverSummary.Foreground = (Brush)FindResource(result.Updates.Count == 0 ? "Muted" : "Warn");
+        if (_driverRebootPending)
+            ShowDriverHint("有驱动要重启后生效", danger: false, warning: true);
+        else if (result.Unreadable.Count > 0)
+            ShowDriverHint(string.Join("、", result.Unreadable.Select(state => state.Entry.Label)) + ": 服务器有包, 本机读不到版本", danger: false, warning: false);
+        else
+            DriverHint.Visibility = Visibility.Collapsed;
+    }
+
+    private static string VersionText(DriverUpdate update) =>
+        $"{(update.State.Version.Length > 0 ? update.State.Version : "未安装")} → {update.Offer.Version}";
+
+    private void ShowDriverHint(string text, bool danger, bool warning = false)
+    {
+        DriverHint.Text = text;
+        DriverHint.Foreground = (Brush)FindResource(danger ? "Danger" : warning ? "Warn" : "Muted");
+        DriverHint.Visibility = Visibility.Visible;
+    }
+
+    private async void DriverUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_driverBusy || sender is not Button { Tag: DriverUpdate update } button)
+            return;
+        _driverBusy = true;
+        DriverCheckButton.IsEnabled = false;
+        var refresh = false;
+        try
+        {
+            var progress = new Progress<DriverProgress>(state => button.Content = state.Total > 0 ? $"{state.Text} {state.Done * 100 / state.Total}%" : state.Text);
+            var package = await System.Threading.Tasks.Task.Run(() => DriverDownload.FetchAsync(update, progress));
+            AppendLog($"驱动下载: {update.State.Entry.Label} {update.Offer.Version}, {package.Size:N0} 字节, 签名校验通过");
+            button.Content = "安装…";
+            var (step, outcome) = await DriverInstaller.RunAsync(update, package);
+            if (!step.Ok || outcome is null)
+            {
+                ShowDriverHint(step.Detail ?? "没有装上", danger: true);
+                return;
+            }
+            refresh = true;
+            _driverRebootPending |= outcome.RebootRequired;
+            if (step.State == StepState.DryRun)
+                ShowDriverHint($"演练: 没有运行 {update.State.Entry.Label} 的安装程序", danger: false);
+            else
+                ShowDriverHint($"已安装 {update.State.Entry.Label} {update.Offer.Version}{(outcome.RebootRequired ? ", 要重启后生效" : string.Empty)}", danger: false, warning: outcome.RebootRequired);
+        }
+        catch (Exception error)
+        {
+            AppendLog("驱动更新失败: " + error.Message);
+            ShowDriverHint(error.Message, danger: true);
+        }
+        finally
+        {
+            _driverBusy = false;
+            DriverCheckButton.IsEnabled = true;
+        }
+        if (refresh)
+            await CheckDriversAsync();
     }
 }

@@ -12,7 +12,7 @@
     <RootNamespace>HHelper</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\h-helper.ico</ApplicationIcon>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <Product>H-Helper</Product>
     <Company>H-Helper</Company>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>

@@ -169,6 +169,22 @@
           </StackPanel>
         </Border>
 
+        <!-- 驱动更新 -->
+        <Border Style="{StaticResource Card}">
+          <StackPanel>
+            <Grid Margin="2,0,0,8">
+              <TextBlock Text="驱动更新" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center" />
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <TextBlock x:Name="DriverSummary" VerticalAlignment="Center" FontSize="12.5" Foreground="{StaticResource Muted}" Margin="0,0,12,0" />
+                <Button x:Name="DriverCheckButton" Content="检查更新" Click="DriverCheck_Click" Height="28" Padding="12,0" FontSize="12" />
+              </StackPanel>
+            </Grid>
+            <StackPanel x:Name="DriverListPanel" />
+            <TextBlock x:Name="DriverHint" Style="{StaticResource Hint}" Margin="2,4,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
+            <CheckBox x:Name="DriverAutoCheck" Content="启动后检查" Margin="2,6,0,0" Checked="DriverAutoCheck_Changed" Unchecked="DriverAutoCheck_Changed" />
+          </StackPanel>
+        </Border>
+
         <!-- 底部 -->
         <Grid Margin="4,2,2,0">
           <StackPanel Orientation="Horizontal">

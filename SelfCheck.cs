@@ -198,6 +198,33 @@ public static class SelfCheck
                 Line($"  {def.Name,-16} {values}");
             }
 
+            Section("驱动更新 (不联网)");
+            MachineInfo? machine = null;
+            Line(Guard(() =>
+            {
+                machine = MachineInfo.Read();
+                return $"机型 {machine.Product} (清单 {DriverCatalog.Model})   SKU {machine.Sku}   序列号 {(machine.SerialNumber is null ? "读不到" : "已读到, 报告里不写")}";
+            }));
+            var driverStates = Guard(() => DriverStateReader.Read(), (IReadOnlyList<DriverState>?)null) ?? Array.Empty<DriverState>();
+            Line($"清单 {DriverCatalog.All.Count} 条, 本机在位 {driverStates.Count} 项 (读不到版本的固件没法判断有没有新版本):");
+            foreach (var state in driverStates)
+                Line($"  {state.Entry.Id,-3} {state.Entry.Package,-20} {(state.Version.Length > 0 ? state.Version : "(读不到)")}");
+            Line(Guard(() => "比较版本: " + string.Join("   ", new[]
+            {
+                ("23.140.0.5", "23.40.0.2", "大于"),
+                ("20.6.8.18", "20.6.8.6", "大于"),
+                ("1.0.0.09", "1.0.0.9", "等于"),
+                ("2.2.10200.11", "2.2.10204.8", "小于"),
+            }.Select(item => $"{item.Item1} {item.Item3} {item.Item2}: {(DriverStateReader.CompareVersions(item.Item1, item.Item2) == (item.Item3 == "大于" ? 1 : item.Item3 == "等于" ? 0 : -1) ? "对" : "不对")}"))));
+            Line(Guard(() =>
+            {
+                var sample = Path.Combine(Path.GetTempPath(), "H-Helper-unsigned-" + Guid.NewGuid().ToString("N") + ".exe");
+                File.WriteAllBytes(sample, new byte[4096]);
+                var signature = Authenticode.Verify(sample);
+                File.Delete(sample);
+                return signature.Valid ? "签名校验: 没有签名的文件被判为有效, 不对" : $"签名校验: 可用 (没有签名的文件被拒绝: {signature.Error})";
+            }));
+
             Section("CPU 封装功耗 (OS2SOC, 需管理员)");
             var meter = CpuPowerMeter.TryOpen();
             if (meter is null)

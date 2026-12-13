@@ -60,6 +60,17 @@ public partial class App : Application
             return;
         }
 
+        if (args.Contains("--driver-check") || args.Contains("--driver-fetch") || args.Contains("--driver-install"))
+        {
+            // 询问更新服务器, 按开关决定是否下载、安装; 这次运行不改动配置文件, 记录也不写入日志文件
+            Config = AppConfig.Load();
+            ActionGate.DryRun = args.Contains("--dry");
+            Config.Persist = false;
+            LogBook.Enabled = false;
+            Shutdown(Command(() => DriverCommand.Run(args)));
+            return;
+        }
+
         if (args.Contains("--apply-tier"))
         {
             // 不带 --dry 就是真实执行; 这次运行不改动配置文件, 记录也不写入日志文件

@@ -157,17 +157,16 @@
   <Style x:Key="OptRow" TargetType="Border">
     <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
     <Setter Property="BorderThickness" Value="0,0,0,1" />
-    <Setter Property="Padding" Value="0,5" />
-    <Setter Property="MinHeight" Value="38" />
+    <Setter Property="Padding" Value="0,4" />
+    <Setter Property="MinHeight" Value="34" />
   </Style>
   <Style x:Key="OptRowLast" TargetType="Border">
-    <Setter Property="Padding" Value="0,5" />
-    <Setter Property="MinHeight" Value="38" />
+    <Setter Property="Padding" Value="0,4" />
+    <Setter Property="MinHeight" Value="34" />
   </Style>
   <Style x:Key="Sub" TargetType="TextBlock">
     <Setter Property="FontSize" Value="12" />
     <Setter Property="Foreground" Value="{DynamicResource Fg3}" />
-    <Setter Property="Margin" Value="0,1,0,0" />
   </Style>
 
   <!-- ───────── 重点色色板 ───────── -->
@@ -441,7 +440,7 @@
                 <RepeatButton x:Name="Decrease" Command="Slider.DecreaseLarge" Focusable="False" Background="{DynamicResource Accent}">
                   <RepeatButton.Template>
                     <ControlTemplate TargetType="RepeatButton">
-                      <Grid VerticalAlignment="Center"><Border Height="4" CornerRadius="2,0,0,2" Background="{TemplateBinding Background}" /></Grid>
+                      <Grid VerticalAlignment="Center"><Border Height="2" CornerRadius="1,0,0,1" Background="{TemplateBinding Background}" /></Grid>
                     </ControlTemplate>
                   </RepeatButton.Template>
                 </RepeatButton>
@@ -450,16 +449,16 @@
                 <RepeatButton x:Name="Increase" Command="Slider.IncreaseLarge" Focusable="False" Background="{DynamicResource LineStrong}">
                   <RepeatButton.Template>
                     <ControlTemplate TargetType="RepeatButton">
-                      <Grid VerticalAlignment="Center"><Border Height="4" CornerRadius="0,2,2,0" Background="{TemplateBinding Background}" /></Grid>
+                      <Grid VerticalAlignment="Center"><Border Height="2" CornerRadius="0,1,1,0" Background="{TemplateBinding Background}" /></Grid>
                     </ControlTemplate>
                   </RepeatButton.Template>
                 </RepeatButton>
               </Track.IncreaseRepeatButton>
               <Track.Thumb>
-                <Thumb Width="14" Height="14" Focusable="False">
+                <Thumb Width="12" Height="12" Focusable="False">
                   <Thumb.Template>
                     <ControlTemplate TargetType="Thumb">
-                      <Ellipse Fill="{DynamicResource Fg}" Stroke="{DynamicResource Surface}" StrokeThickness="3" />
+                      <Ellipse Fill="{DynamicResource Fg}" />
                     </ControlTemplate>
                   </Thumb.Template>
                 </Thumb>

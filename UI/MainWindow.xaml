@@ -311,12 +311,12 @@
 
       <!-- ══════════ 设置页 ══════════ -->
       <ScrollViewer x:Name="SettingsPage" Grid.Row="2" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="16,10,16,10">
+        <StackPanel Margin="14,10,14,10">
 
           <!-- 启动与窗口 -->
           <Border Style="{StaticResource Card}">
             <StackPanel>
-              <TextBlock Text="启动与窗口" Style="{StaticResource CardTitle}" Margin="0,0,0,4" />
+              <TextBlock Text="启动与窗口" Style="{StaticResource CardTitle}" Margin="0,0,0,2" />
               <Border Style="{StaticResource OptRow}">
                 <Grid>
                   <TextBlock Text="开机自启" VerticalAlignment="Center" />
@@ -333,9 +333,9 @@
           </Border>
 
           <!-- 性能档位 -->
-          <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+          <Border Style="{StaticResource Card}" Margin="0,8,0,0">
             <StackPanel>
-              <TextBlock Text="性能档位" Style="{StaticResource CardTitle}" Margin="0,0,0,4" />
+              <TextBlock Text="性能档位" Style="{StaticResource CardTitle}" Margin="0,0,0,2" />
               <Border Style="{StaticResource OptRow}">
                 <Grid>
                   <TextBlock Text="启动时恢复上次档位" VerticalAlignment="Center" />
@@ -358,9 +358,9 @@
           </Border>
 
           <!-- 显示与充电 -->
-          <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+          <Border Style="{StaticResource Card}" Margin="0,8,0,0">
             <StackPanel>
-              <TextBlock Text="显示与充电" Style="{StaticResource CardTitle}" Margin="0,0,0,4" />
+              <TextBlock Text="显示与充电" Style="{StaticResource CardTitle}" Margin="0,0,0,2" />
               <Border Style="{StaticResource OptRow}">
                 <Grid>
                   <TextBlock Text="切换显卡前确认" VerticalAlignment="Center" />
@@ -405,9 +405,9 @@
           </Border>
 
           <!-- 外观与权限 -->
-          <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+          <Border Style="{StaticResource Card}" Margin="0,8,0,0">
             <StackPanel>
-              <TextBlock Text="外观与权限" Style="{StaticResource CardTitle}" Margin="0,0,0,4" />
+              <TextBlock Text="外观与权限" Style="{StaticResource CardTitle}" Margin="0,0,0,2" />
               <Border Style="{StaticResource OptRow}">
                 <Grid>
                   <TextBlock Text="主题" VerticalAlignment="Center" />

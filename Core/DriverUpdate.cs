@@ -33,7 +33,8 @@ public sealed record MachineInfo(string Product, string Sku, string? SerialNumbe
     /// </summary>
     public IReadOnlyList<DriverState> WithDisplayVersions(IReadOnlyList<DriverState> states) =>
         DiskFirmware is { Length: > 0 } firmware
-            ? states.Select(state => state.Entry.Package == "SSD" && state.Version.Length == 0 ? state with { DisplayVersion = firmware } : state).ToList()
+            ? states.Select(state => state.Entry.Package == "SSD" && state.Version.Length == 0
+                ? state with { DisplayVersion = firmware, DisplayVersionNote = "硬盘报的固件修订号" } : state).ToList()
             : states;
 
     /// <summary>内置硬盘的型号与固件版本; 外接盘排在后面, 不取。</summary>

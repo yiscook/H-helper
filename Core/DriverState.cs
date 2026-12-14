@@ -15,6 +15,9 @@ public sealed record DriverState(DriverEntry Entry, bool Present, string Version
     /// <summary>驱动更新页上显示的版本。一般就是 Version; 固件的版本另有所指时由机型信息补上。</summary>
     public string DisplayVersion { get; init; } = Version;
 
+    /// <summary>显示的版本不是本机这一项的版本号时, 说明它是什么, 例如“USB 设备描述里的版本”; 没有时为 null。</summary>
+    public string? DisplayVersionNote { get; init; }
+
     /// <summary>请求里报给服务器的版本: 读不到时是 0。</summary>
     public string RequestVersion => Version.Length > 0 ? Version : "0";
 
@@ -81,9 +84,37 @@ public static class DriverStateReader
         {
             var entry = group.FirstOrDefault(e => e.HardwareIdList.Length == 0 || e.HardwareIdList.Any(id => devices.Any(d => d.HardwareIds.Any(h => Matches(h, id)))));
             if (entry is not null)
-                states.Add(new DriverState(entry, true, ReadVersion(entry, devices)));
+            {
+                var state = new DriverState(entry, true, ReadVersion(entry, devices));
+                // 固件的版本记录不在时, 页面上显示 USB 设备描述里的设备版本
+                if (state.Version.Length == 0 && entry.Kind == DriverKind.Firmware && UsbDeviceVersion(entry, devices) is { } deviceVersion)
+                    state = state with { DisplayVersion = deviceVersion, DisplayVersionNote = "USB 设备描述里的版本" };
+                states.Add(state);
+            }
         }
         return states;
+    }
+
+    /// <summary>
+    /// USB 设备描述里的设备版本: 硬件 ID 里 REV_ 后面的四位十六进制, 高字节是主版本, 低字节是两个十进制位。
+    /// 摄像头这类设备的固件升级后它会变。它不是固件包的版本号, 只用来显示, 不参与比较。设备不在或找不到时为 null。
+    /// </summary>
+    private static string? UsbDeviceVersion(DriverEntry entry, IReadOnlyList<PresentDevice> devices)
+    {
+        const string marker = "&REV_";
+        foreach (var hardwareId in devices.SelectMany(device => device.HardwareIds))
+        {
+            var at = hardwareId.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (at < 0 || at + marker.Length + 4 > hardwareId.Length || !entry.HardwareIdList.Any(id => Matches(hardwareId, id)))
+                continue;
+            var text = hardwareId.Substring(at + marker.Length, 4);
+            if (!ushort.TryParse(text, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var value))
+                return null;
+            var high = (value >> 4) & 0xF;
+            var low = value & 0xF;
+            return high <= 9 && low <= 9 ? $"{value >> 8}.{high}{low}" : $"0x{text}";
+        }
+        return null;
     }
 
     /// <summary>

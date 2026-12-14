@@ -29,6 +29,8 @@ public sealed class DriverService(Action<OpEvent> raise)
                 ? state.Entry.Kind == DriverKind.Firmware ? DriverItemStatus.FirmwareUpdate : DriverItemStatus.UpdateAvailable
                 : result is null ? DriverItemStatus.Unchecked
                 : unreadable.Contains(state.Entry.Id) ? DriverItemStatus.Unreadable
+                // 固件的版本读不到, 也没有可以显示的版本时, 没有依据说它是“已更新”
+                : state.Entry.Kind == DriverKind.Firmware && state.DisplayVersion.Length == 0 ? DriverItemStatus.VersionUnknown
                 : DriverItemStatus.UpToDate;
             return new DriverItem(state, status, update);
         }).ToList();
@@ -129,6 +131,8 @@ public enum DriverItemStatus
     FirmwareUpdate,
     /// <summary>服务器有包, 本机读不到这一项的当前版本, 没法比较。</summary>
     Unreadable,
+    /// <summary>固件的版本读不到, 也没有可以显示的版本: 本机没有它的版本记录。</summary>
+    VersionUnknown,
     /// <summary>没有新版本。</summary>
     UpToDate,
 }
@@ -147,10 +151,11 @@ public sealed record DriverNotice(DriverHintKind Kind, string Text);
 /// <summary>驱动更新页上的一项。</summary>
 public sealed record DriverItem(DriverState State, DriverItemStatus Status, DriverUpdate? Update = null)
 {
-    /// <summary>版本一栏的前一半: 有更新时是本机的版本 (读不到时是“未安装”), 没有更新时是只用来显示的固件版本, 读不到时是“—”。</summary>
+    /// <summary>给版本一栏前一半的文字: 有更新时取 Version (空时写“未安装”); 否则取 DisplayVersion; 两者都没有时, 固件类写“读不到”, 其余写“—”。</summary>
     public string LocalText => Update is not null
         ? State.Version.Length > 0 ? State.Version : "未安装"
-        : State.DisplayVersion.Length > 0 ? State.DisplayVersion : "—";
+        : State.DisplayVersion.Length > 0 ? State.DisplayVersion
+        : State.Entry.Kind == DriverKind.Firmware ? "读不到" : "—";
 
     /// <summary>版本一栏的后一半: 服务器给的新版本, 显示成“本机版本 → 新版本”; 没有更新时为 null。</summary>
     public string? OfferText => Update?.Offer.Version;
@@ -161,12 +166,19 @@ public sealed record DriverItem(DriverState State, DriverItemStatus Status, Driv
         DriverItemStatus.FirmwareUpdate => "固件, 需用官方工具",
         DriverItemStatus.Unchecked => "未检查",
         DriverItemStatus.Unreadable => "未比较",
+        DriverItemStatus.VersionUnknown => "读不到",
         DriverItemStatus.UpToDate => "已更新",
         _ => null,
     };
 
     /// <summary>状态文字的补充说明, 鼠标悬停时显示; 没有时为 null。</summary>
-    public string? StatusTip => Status == DriverItemStatus.Unreadable ? "本机读不到这一项的当前版本, 没法判断有没有新版本" : null;
+    public string? StatusTip => Status switch
+    {
+        DriverItemStatus.Unreadable => "本机读不到这一项的当前版本, 没法判断有没有新版本",
+        DriverItemStatus.VersionUnknown => "本机没有这项固件的版本记录, 读不到; 荣耀电脑管家也读不到",
+        DriverItemStatus.UpToDate when State.DisplayVersionNote is { } note => $"显示的 {State.DisplayVersion} 是{note}, 不是固件包的版本号",
+        _ => null,
+    };
 }
 
 /// <summary>驱动更新页要显示的内容, 由 DriverService.Describe 给出。</summary>

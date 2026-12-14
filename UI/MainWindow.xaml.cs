@@ -107,7 +107,6 @@ public partial class MainWindow : Window
         SyncAccentSwatches();
         _syncingControls = true;
         AutoStartCheck.IsChecked = App.Host!.Settings.AutoStart;
-        StartMinimizedCheck.IsChecked = App.Host.Config.StartMinimized;
         CloseToTrayCheck.IsChecked = App.Host.Config.CloseToTray;
         RestoreTierCheck.IsChecked = App.Host.Config.RestoreTierOnStart;
         ConfirmGpuCheck.IsChecked = App.Host.Config.ConfirmGpuSwitch;
@@ -155,25 +154,33 @@ public partial class MainWindow : Window
         {
             PlaceNearTray();
             Ready?.Invoke();
-            if (App.Host!.Config.RestoreTierOnStart && App.Host.Config.LastTier is { } tier && !ActionGate.DryRun)
-                _ = ApplyTierAsync(tier);
-            // 快照模式不写日志文件, 只渲染界面, 也不联网; 启动后等硬件监控先稳定下来再查
-            if (LogBook.Enabled && App.Host.Config.CheckDriversOnStart)
-            {
-                var autoCheck = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
-                autoCheck.Tick += async (_, _) =>
-                {
-                    autoCheck.Stop();
-                    await CheckDriversAsync();
-                };
-                autoCheck.Start();
-            }
         };
         SizeChanged += (_, _) =>
         {
             if (IsVisible)
                 PlaceNearTray();
         };
+    }
+
+    /// <summary>
+    /// 启动后的两件事: 恢复上次的档位, 稍后查一次驱动更新。
+    /// 开机自启时面板整个运行期间都不显示, 所以这两件不挂在界面的显示事件上。
+    /// </summary>
+    public void StartLaunchTasks()
+    {
+        if (App.Host!.Config.RestoreTierOnStart && App.Host.Config.LastTier is { } tier && !ActionGate.DryRun)
+            _ = ApplyTierAsync(tier);
+        // 快照模式不写日志文件, 只渲染界面, 也不联网; 启动后等硬件监控先稳定下来再查
+        if (LogBook.Enabled && App.Host.Config.CheckDriversOnStart)
+        {
+            var autoCheck = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+            autoCheck.Tick += async (_, _) =>
+            {
+                autoCheck.Stop();
+                await CheckDriversAsync();
+            };
+            autoCheck.Start();
+        }
     }
 
     /// <summary>记一条日志。面板不显示日志。</summary>
@@ -272,6 +279,16 @@ public partial class MainWindow : Window
         Top = Math.Max(area.Top, area.Bottom - ActualHeight - TrayGap);
     }
 
+    /// <summary>
+    /// 面板保持不显示, 但窗口句柄已经建好: 取后台数据的定时器挂在句柄上,
+    /// 没有它读数不刷新, 后端的消息会积压到面板打开时才处理。
+    /// </summary>
+    public void StartHidden()
+    {
+        ShowInTaskbar = false;
+        new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
+    }
+
     public void HideToTray()
     {
         ShowInTaskbar = false;
@@ -280,6 +297,9 @@ public partial class MainWindow : Window
 
     public void ShowFromTray()
     {
+        // 收到托盘后窗口的尺寸已经有了: 先摆到位再显示, 免得先在原来的位置出现一下
+        if (ActualWidth > 0)
+            PlaceNearTray();
         ShowInTaskbar = true;
         Show();
         PlaceNearTray();
@@ -781,15 +801,6 @@ public partial class MainWindow : Window
         _syncingControls = true;
         AutoStartCheck.IsChecked = !enabled;
         _syncingControls = false;
-    }
-
-    private void StartMinimized_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_syncingControls)
-            return;
-        var saved = App.Host!.Settings.Update(settings => settings.StartMinimized = StartMinimizedCheck.IsChecked == true);
-        if (!saved.Ok)
-            AppendLog(saved.Message);
     }
 
     private void CloseToTray_Changed(object sender, RoutedEventArgs e)

@@ -1,6 +1,8 @@
+<!-- 开机自启时面板可能一直不显示, 不在 WPF 的窗口列表里; 按默认的「最后一个窗口关闭」判定, 面板没显示时关掉一个对话框程序就退出了 -->
 <Application x:Class="HHelper.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ShutdownMode="OnMainWindowClose">
   <Application.Resources>
     <ResourceDictionary>
       <ResourceDictionary.MergedDictionaries>

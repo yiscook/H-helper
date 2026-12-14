@@ -72,14 +72,17 @@ public partial class App : Application
             return;
         }
 
+        var snapshotIndex = Array.IndexOf(args, "--snapshot");
         _single = new Mutex(true, "HHelper.SingleInstance", out var created);
         if (!created)
         {
+            // 人再次打开时把已经在运行的面板叫出来; 开机自启的那次启动与界面快照不算
+            if (!args.Contains("--minimized") && snapshotIndex < 0)
+                TrayIcon.ShowRunningInstance();
             Shutdown();
             return;
         }
 
-        var snapshotIndex = Array.IndexOf(args, "--snapshot");
         // 输出路径紧跟在这个开关后面。缺了路径不能按平常的界面启动: 那次运行既不保存设置也不写日志
         if (snapshotIndex >= 0 && ArgumentAfter(args, "--snapshot") is null)
         {
@@ -125,6 +128,7 @@ public partial class App : Application
 
         _tray = new TrayIcon();
         _tray.LeftClick += ToggleWindow;
+        _tray.ShowRequested += () => _window?.ShowFromTray();
         _tray.MenuBuilder = BuildMenu;
         _tray.Command += OnTrayCommand;
 
@@ -145,53 +149,57 @@ public partial class App : Application
         }
         _window.Ready += () =>
         {
-            if (snapshotIndex >= 0 && args.Length > snapshotIndex + 1)
-            {
-                // 界面快照: 等几轮监控数据把界面填满后, 把窗口自身渲染成图片并退出
-                var rounds = 0;
-                var demo = args.Contains("--demo");
-                var running = false;
-                var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-                timer.Tick += async (_, _) =>
-                {
-                    if (running || ++rounds < 5)
-                        return;
-                    running = true;
-                    timer.Stop();
-                    try
-                    {
-                        var report = new List<string>();
-                        _window.ShowTab(ArgumentAfter(args, "--tab"));
-                        if (demo)
-                            await _window.RunDemoAsync();
-                        if (demo && Host is { Latest: { } })
-                        {
-                            var folder = Path.GetDirectoryName(Path.GetFullPath(args[snapshotIndex + 1]))!;
-                            var confirm = new ConfirmWindow("切换到 混合(独显在位, 内屏走核显)", new[] { "内屏显示输出 → 核显 (屏幕黑屏 1~2 秒)" }, new[] { "桌面与所有窗口将改由核显合成; 依赖独显直出的功能(如独显 G-SYNC)失效" });
-                            report.Add("confirm " + UI.MainWindow.RenderDialogToPng(confirm, Path.Combine(folder, "ui_confirm.png")));
-                            var custom = new CustomTierWindow(PerformanceTier.Balanced);
-                            report.Add("custom " + UI.MainWindow.RenderDialogToPng(custom, Path.Combine(folder, "ui_custom.png")));
-                        }
-                        report.Insert(0, _window.RenderToPng(args[snapshotIndex + 1]));
-                        File.WriteAllText(args[snapshotIndex + 1] + ".log", string.Join(Environment.NewLine, report) + Environment.NewLine + string.Join(Environment.NewLine, _window.LogLines));
-                    }
-                    catch (Exception e)
-                    {
-                        File.WriteAllText(args[snapshotIndex + 1] + ".log", "快照失败: " + e);
-                    }
-                    ExitApplication();
-                };
-                timer.Start();
+            if (snapshotIndex < 0 || args.Length <= snapshotIndex + 1)
                 return;
-            }
-            if (args.Contains("--minimized") || (config.StartMinimized && !args.Contains("--show")))
+            // 界面快照: 等几轮监控数据把界面填满后, 把窗口自身渲染成图片并退出
+            var rounds = 0;
+            var demo = args.Contains("--demo");
+            var running = false;
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            timer.Tick += async (_, _) =>
             {
-                _window.HideToTray();
-                _tray.SetTooltip("H-Helper 已在后台运行, 单击图标打开");
-            }
-            _window.ShowTab(ArgumentAfter(args, "--tab"));
+                if (running || ++rounds < 5)
+                    return;
+                running = true;
+                timer.Stop();
+                try
+                {
+                    var report = new List<string>();
+                    _window.ShowTab(ArgumentAfter(args, "--tab"));
+                    if (demo)
+                        await _window.RunDemoAsync();
+                    if (demo && Host is { Latest: { } })
+                    {
+                        var folder = Path.GetDirectoryName(Path.GetFullPath(args[snapshotIndex + 1]))!;
+                        var confirm = new ConfirmWindow("切换到 混合(独显在位, 内屏走核显)", new[] { "内屏显示输出 → 核显 (屏幕黑屏 1~2 秒)" }, new[] { "桌面与所有窗口将改由核显合成; 依赖独显直出的功能(如独显 G-SYNC)失效" });
+                        report.Add("confirm " + UI.MainWindow.RenderDialogToPng(confirm, Path.Combine(folder, "ui_confirm.png")));
+                        var custom = new CustomTierWindow(PerformanceTier.Balanced);
+                        report.Add("custom " + UI.MainWindow.RenderDialogToPng(custom, Path.Combine(folder, "ui_custom.png")));
+                    }
+                    report.Insert(0, _window.RenderToPng(args[snapshotIndex + 1]));
+                    File.WriteAllText(args[snapshotIndex + 1] + ".log", string.Join(Environment.NewLine, report) + Environment.NewLine + string.Join(Environment.NewLine, _window.LogLines));
+                }
+                catch (Exception e)
+                {
+                    File.WriteAllText(args[snapshotIndex + 1] + ".log", "快照失败: " + e);
+                }
+                ExitApplication();
+            };
+            timer.Start();
         };
-        _window.Show();
+        MainWindow = _window;
+        _window.ShowTab(ArgumentAfter(args, "--tab"));
+        // 开机自启带 --minimized: 只驻留托盘。其余的启动(快捷方式、双击程序、安装向导的结束页)都是要打开面板
+        if (args.Contains("--minimized"))
+        {
+            _window.StartHidden();
+            _tray.SetTooltip("H-Helper 已在后台运行, 单击图标打开");
+        }
+        else
+        {
+            _window.Show();
+        }
+        _window.StartLaunchTasks();
     }
 
     /// <summary>命令行开关后面紧跟的值(输出文件等); 后面没有值、或者紧跟的是另一个开关时为 null。</summary>

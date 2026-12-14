@@ -336,12 +336,6 @@
                   <CheckBox x:Name="AutoStartCheck" Style="{StaticResource Switch}" HorizontalAlignment="Right" Checked="AutoStart_Changed" Unchecked="AutoStart_Changed" />
                 </Grid>
               </Border>
-              <Border Style="{StaticResource OptRow}">
-                <Grid>
-                  <TextBlock Text="启动后收到托盘" VerticalAlignment="Center" />
-                  <CheckBox x:Name="StartMinimizedCheck" Style="{StaticResource Switch}" HorizontalAlignment="Right" Checked="StartMinimized_Changed" Unchecked="StartMinimized_Changed" />
-                </Grid>
-              </Border>
               <Border Style="{StaticResource OptRowLast}">
                 <Grid>
                   <TextBlock Text="关闭窗口时收到托盘" VerticalAlignment="Center" />

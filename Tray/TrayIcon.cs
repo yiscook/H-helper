@@ -18,15 +18,23 @@ public sealed class TrayIcon : IDisposable
     private const uint TpmRightButton = 0x2, TpmReturnCmd = 0x100, TpmBottomAlign = 0x20;
     private const int IconResourceId = 32512, SmCxSmIcon = 49, SmCySmIcon = 50;
     private const uint ImageIcon = 1, LrDefaultColor = 0;
+    private const uint MsgfltAllow = 1;
+    /// <summary>托盘消息窗口的窗口名; 类名由 WPF 生成, 每次都不一样。再次启动的进程靠这个名字找到这个窗口。</summary>
+    private const string TrayWindowName = "HHelper.Tray";
+    private const string ShowPanelMessage = "HHelper.ShowPanel";
 
     private readonly HwndSource _window;
     private readonly IntPtr _icon;
     private bool _added;
     private bool _disposed;
     private int _taskbarCreatedMessage;
+    private int _showPanelMessage;
 
     /// <summary>左键单击托盘图标。</summary>
     public event Action? LeftClick;
+
+    /// <summary>程序已经在运行时又被启动了一次, 新的进程要求把面板显示出来。</summary>
+    public event Action? ShowRequested;
 
     public Func<IReadOnlyList<TrayMenuItem>>? MenuBuilder { get; set; }
 
@@ -35,7 +43,7 @@ public sealed class TrayIcon : IDisposable
 
     public TrayIcon()
     {
-        var parameters = new HwndSourceParameters("HHelper.Tray")
+        var parameters = new HwndSourceParameters(TrayWindowName)
         {
             WindowStyle = unchecked((int)0x80000000),
             ExtendedWindowStyle = 0x80,
@@ -44,12 +52,24 @@ public sealed class TrayIcon : IDisposable
         };
         _window = new HwndSource(parameters);
         _window.AddHook(WndProc);
+        _showPanelMessage = RegisterWindowMessage(ShowPanelMessage);
+        // 以管理员身份运行时, 再次启动的进程可能是标准权限: 系统默认拦下它投递的消息
+        ChangeWindowMessageFilterEx(_window.Handle, unchecked((uint)_showPanelMessage), MsgfltAllow, IntPtr.Zero);
         _icon = LoadImage(GetModuleHandle(null), new IntPtr(IconResourceId), ImageIcon,
             GetSystemMetrics(SmCxSmIcon), GetSystemMetrics(SmCySmIcon), LrDefaultColor);
         _taskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
         var data = CreateData(string.Empty);
         data.uFlags = NifIcon | NifTip | NifMessage;
         _added = Shell_NotifyIcon(NimAdd, ref data);
+    }
+
+    /// <summary>让已经在运行的那个实例把面板显示出来; 它的托盘窗口已经不在时什么也不做。</summary>
+    public static void ShowRunningInstance()
+    {
+        var message = RegisterWindowMessage(ShowPanelMessage);
+        var window = FindWindow(null, TrayWindowName);
+        if (message != 0 && window != IntPtr.Zero)
+            PostMessage(window, message, IntPtr.Zero, IntPtr.Zero);
     }
 
     /// <summary>更新鼠标悬停提示。</summary>
@@ -89,6 +109,11 @@ public sealed class TrayIcon : IDisposable
                 LeftClick?.Invoke();
             else if (mouse == WmRButtonUp)
                 ShowMenu();
+            handled = true;
+        }
+        else if (msg == _showPanelMessage && _showPanelMessage != 0)
+        {
+            ShowRequested?.Invoke();
             handled = true;
         }
         return IntPtr.Zero;
@@ -205,6 +230,12 @@ public sealed class TrayIcon : IDisposable
 
     [DllImport("user32.dll")]
     private static extern IntPtr CreatePopupMenu();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string? className, string? windowName);
+
+    [DllImport("user32.dll")]
+    private static extern bool ChangeWindowMessageFilterEx(IntPtr window, uint message, uint action, IntPtr filter);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool AppendMenuW(IntPtr menu, uint flags, IntPtr newItem, string? text);

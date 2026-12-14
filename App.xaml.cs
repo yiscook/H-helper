@@ -105,7 +105,21 @@ public partial class App : Application
         {
             config.Persist = false;
             LogBook.Enabled = false;
+            // 快照可以指定外观, 用来给同一页出不同主题与重点色的图
+            if (Enum.TryParse<ThemeChoice>(ArgumentAfter(args, "--theme"), true, out var theme))
+                config.Theme = theme;
+            if (ArgumentAfter(args, "--accent") is { } accent)
+            {
+                if (int.TryParse(accent, out var preset))
+                    config.AccentPreset = preset;
+                else
+                {
+                    config.AccentPreset = -1;
+                    config.AccentCustom = accent;
+                }
+            }
         }
+        ThemeManager.Apply(config);
 
         Host = HHelperHost.Start(config);
 
@@ -147,8 +161,7 @@ public partial class App : Application
                     try
                     {
                         var report = new List<string>();
-                        if (ArgumentAfter(args, "--tab") == "drivers")
-                            _window.ShowDriverPage();
+                        _window.ShowTab(ArgumentAfter(args, "--tab"));
                         if (demo)
                             await _window.RunDemoAsync();
                         if (demo && Host is { Latest: { } })
@@ -176,8 +189,7 @@ public partial class App : Application
                 _window.HideToTray();
                 _tray.SetTooltip("H-Helper 已在后台运行, 单击图标打开");
             }
-            if (ArgumentAfter(args, "--tab") == "drivers")
-                _window.ShowDriverPage();
+            _window.ShowTab(ArgumentAfter(args, "--tab"));
         };
         _window.Show();
     }

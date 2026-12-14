@@ -1,0 +1,24 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <!-- 深色调色板。重点色 Accent / AccentFg 由 ThemeManager 按配置写入, 这里只是默认值。 -->
+  <SolidColorBrush x:Key="Bg" Color="#FF0E0F10" />
+  <SolidColorBrush x:Key="Surface" Color="#FF17181A" />
+  <SolidColorBrush x:Key="Ctl" Color="#FF24262A" />
+  <SolidColorBrush x:Key="CtlHover" Color="#FF2E3035" />
+  <SolidColorBrush x:Key="Line" Color="#17FFFFFF" />
+  <SolidColorBrush x:Key="LineStrong" Color="#2EFFFFFF" />
+  <SolidColorBrush x:Key="Fg" Color="#FFECECEE" />
+  <SolidColorBrush x:Key="Fg2" Color="#FFA3A6AD" />
+  <SolidColorBrush x:Key="Fg3" Color="#FF83868E" />
+  <SolidColorBrush x:Key="Warn" Color="#FFE3A857" />
+  <SolidColorBrush x:Key="WarnSoft" Color="#1FE3A857" />
+  <SolidColorBrush x:Key="Danger" Color="#FFF06A55" />
+  <SolidColorBrush x:Key="DangerSoft" Color="#1FF06A55" />
+  <SolidColorBrush x:Key="Ok" Color="#FF5CC98B" />
+  <SolidColorBrush x:Key="OkSoft" Color="#1F5CC98B" />
+  <SolidColorBrush x:Key="Accent" Color="#FF4C9AFF" />
+  <SolidColorBrush x:Key="AccentFg" Color="#FF0B1220" />
+  <SolidColorBrush x:Key="AccentSoft" Color="#244C9AFF" />
+
+</ResourceDictionary>

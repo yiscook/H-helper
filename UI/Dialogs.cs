@@ -1,19 +1,24 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using HHelper.Core;
 using HHelper.Modes;
+using HHelper.Services;
 
 namespace HHelper.UI;
 
-/// <summary>带深色外框的无边框对话框基类: Esc 取消, 按住空白处可拖动。</summary>
+/// <summary>无边框对话框基类: Esc 取消, 按住空白处可拖动。给了高度就固定尺寸, 不给就按内容定高。</summary>
 public abstract class DarkDialog : Window
 {
-    protected DarkDialog(double width)
+    protected DarkDialog(double width, double? height = null)
     {
         Width = width;
-        SizeToContent = SizeToContent.Height;
+        if (height is { } fixedHeight)
+            Height = fixedHeight;
+        else
+            SizeToContent = SizeToContent.Height;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
         AllowsTransparency = true;
@@ -33,10 +38,10 @@ public abstract class DarkDialog : Window
         var frame = new Border
         {
             Background = Res<Brush>("Bg"),
-            CornerRadius = new CornerRadius(16),
-            BorderBrush = Res<Brush>("Stroke"),
+            CornerRadius = new CornerRadius(12),
+            BorderBrush = Res<Brush>("LineStrong"),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(26, 20, 26, 20),
+            Padding = new Thickness(24, 22, 24, 20),
             Child = content,
         };
         frame.MouseLeftButtonDown += (_, e) =>
@@ -47,37 +52,56 @@ public abstract class DarkDialog : Window
         return frame;
     }
 
-    protected TextBlock TitleOf(string text) => new()
+    protected static TextBlock TitleOf(string text) => new()
     {
         Text = text,
-        FontSize = 18,
-        FontWeight = FontWeights.Bold,
-        Margin = new Thickness(0, 0, 0, 10),
+        FontSize = 17,
+        FontWeight = FontWeights.SemiBold,
     };
 
-    protected TextBlock Note(string text) => new()
+    protected static TextBlock Lead(string text) => new()
     {
         Text = text,
-        Foreground = Res<Brush>("Muted"),
-        FontSize = 12,
-        TextWrapping = TextWrapping.Wrap,
+        Style = Res<Style>("Note"),
+        Margin = new Thickness(0, 4, 0, 0),
     };
 
-    protected StackPanel Buttons(params Button[] buttons)
+    protected static TextBlock Heading(string text) => new()
     {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
+        Text = text,
+        Style = Res<Style>("CardSide"),
+        Margin = new Thickness(0, 16, 0, 6),
+    };
+
+    /// <summary>一行带圆点的说明文字: 两列的 Grid, 让文字在剩余宽度里换行。</summary>
+    protected static Grid Bullet(string text, string dotStyle, string textStyle)
+    {
+        var grid = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var label = new TextBlock { Text = text, Style = Res<Style>(textStyle), Margin = new Thickness(0), TextWrapping = TextWrapping.Wrap };
+        Grid.SetColumn(label, 1);
+        grid.Children.Add(new Border { Style = Res<Style>(dotStyle) });
+        grid.Children.Add(label);
+        return grid;
+    }
+
+    protected static StackPanel Buttons(params Button[] buttons)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 20, 0, 0) };
         foreach (var button in buttons)
         {
-            button.Margin = new Thickness(0, 0, buttons.Last() == button ? 0 : 10, 0);
+            button.Margin = new Thickness(10, 0, 0, 0);
             panel.Children.Add(button);
         }
         return panel;
     }
 
-    protected Button MakeButton(string text, double width, bool isDefault = false, bool isCancel = false) => new()
+    protected static Button MakeButton(string text, bool primary, bool isDefault = false, bool isCancel = false) => new()
     {
         Content = text,
-        Width = width,
+        Style = Res<Style>(primary ? "PrimaryButton" : "GhostButton"),
+        MinWidth = 72,
         IsDefault = isDefault,
         IsCancel = isCancel,
     };
@@ -92,44 +116,122 @@ public sealed class ConfirmWindow : DarkDialog
         panel.Children.Add(TitleOf(title));
         panel.Children.Add(Heading("将执行以下动作"));
         foreach (var step in steps)
-            panel.Children.Add(Bullet(step, Res<Brush>("Text")));
+            panel.Children.Add(Bullet(step, "Dot", "Note"));
         if (warnings.Count > 0)
         {
             panel.Children.Add(Heading("注意"));
             foreach (var warning in warnings)
-                panel.Children.Add(Bullet(warning, Res<Brush>("Warn")));
+                panel.Children.Add(Bullet(warning, "DotWarn", "NoteWarn"));
         }
-        var cancel = MakeButton("取消", 96, isCancel: true);
-        var ok = MakeButton("继续", 120, isDefault: true);
+        var cancel = MakeButton("取消", false, isCancel: true);
+        var ok = MakeButton("继续", true, isDefault: true);
         ok.Click += (_, _) => DialogResult = true;
         panel.Children.Add(Buttons(cancel, ok));
         Content = Frame(panel);
     }
+}
 
-    private static TextBlock Heading(string text) => new()
-    {
-        Text = text,
-        FontSize = 12.5,
-        FontWeight = FontWeights.SemiBold,
-        Foreground = Res<Brush>("Muted"),
-        Margin = new Thickness(0, 8, 0, 4),
-    };
+/// <summary>自定义重点色: 三个通道的滑条加一排预设。确定后 <see cref="ColorHex"/> 是 #RRGGBB。</summary>
+public sealed class ColorPickerWindow : DarkDialog
+{
+    private readonly Slider _red;
+    private readonly Slider _green;
+    private readonly Slider _blue;
+    private readonly Border _preview;
+    private readonly TextBlock _hex;
 
-    private static TextBlock Bullet(string text, Brush brush) => new()
+    /// <summary>确定时选中的颜色, #RRGGBB。</summary>
+    public string ColorHex { get; private set; }
+
+    public ColorPickerWindow(Color initial) : base(420)
     {
-        Text = "•  " + text,
-        Foreground = brush,
-        TextWrapping = TextWrapping.Wrap,
-        Margin = new Thickness(4, 2, 0, 2),
-    };
+        ColorHex = Format(initial);
+        var panel = new StackPanel();
+        panel.Children.Add(TitleOf("自定义重点色"));
+        panel.Children.Add(Lead("填充色上的文字按亮度自动取黑或白。"));
+
+        var top = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 16, 0, 4) };
+        _preview = new Border
+        {
+            Width = 56,
+            Height = 40,
+            CornerRadius = new CornerRadius(6),
+            BorderBrush = Res<Brush>("LineStrong"),
+            BorderThickness = new Thickness(1),
+        };
+        _hex = new TextBlock { Style = Res<Style>("MonoStrong"), Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        top.Children.Add(_preview);
+        top.Children.Add(_hex);
+        panel.Children.Add(top);
+
+        _red = Channel(panel, "红", initial.R);
+        _green = Channel(panel, "绿", initial.G);
+        _blue = Channel(panel, "蓝", initial.B);
+
+        panel.Children.Add(Heading("预设"));
+        var presets = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var index in Enumerable.Range(0, ThemeManager.PresetNames.Length))
+        {
+            var preset = index;
+            var swatch = new ToggleButton
+            {
+                Style = Res<Style>("Swatch"),
+                Background = new SolidColorBrush(ThemeManager.IsDark ? ThemeManager.PresetDark[preset] : ThemeManager.PresetLight[preset]),
+                ToolTip = ThemeManager.PresetNames[preset],
+            };
+            swatch.Click += (_, _) => Set(ThemeManager.IsDark ? ThemeManager.PresetDark[preset] : ThemeManager.PresetLight[preset]);
+            presets.Children.Add(swatch);
+        }
+        panel.Children.Add(presets);
+
+        var cancel = MakeButton("取消", false, isCancel: true);
+        var ok = MakeButton("确定", true, isDefault: true);
+        ok.Click += (_, _) =>
+        {
+            ColorHex = Format(Current);
+            DialogResult = true;
+        };
+        panel.Children.Add(Buttons(cancel, ok));
+        Content = Frame(panel);
+        Refresh();
+    }
+
+    private Color Current => Color.FromRgb((byte)_red.Value, (byte)_green.Value, (byte)_blue.Value);
+
+    private Slider Channel(StackPanel panel, string label, byte value)
+    {
+        var row = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var slider = new Slider { Minimum = 0, Maximum = 255, Value = value, TickFrequency = 1, IsSnapToTickEnabled = true };
+        slider.ValueChanged += (_, _) => Refresh();
+        row.Children.Add(new TextBlock { Text = label, Style = Res<Style>("Label") });
+        Grid.SetColumn(slider, 1);
+        row.Children.Add(slider);
+        panel.Children.Add(row);
+        return slider;
+    }
+
+    private void Set(Color color)
+    {
+        _red.Value = color.R;
+        _green.Value = color.G;
+        _blue.Value = color.B;
+    }
+
+    private void Refresh()
+    {
+        _preview.Background = new SolidColorBrush(Current);
+        _hex.Text = Format(Current);
+    }
+
+    private static string Format(Color color) => $"#{color.R:X2}{color.G:X2}{color.B:X2}";
 }
 
 /// <summary>单个档位的高级设置。保存的是该档位的整组自定义值。</summary>
 public sealed class CustomTierWindow : DarkDialog
 {
     private sealed record Choice(string Label, object? Value);
-
-    private const double SliderMaxWidth = 300;
 
     private readonly PerformanceTier _tier;
     private readonly TierProfile _defaults;
@@ -139,17 +241,15 @@ public sealed class CustomTierWindow : DarkDialog
     private Slider _clockSlider = null!;
     private Slider? _powerSlider;
 
-    public CustomTierWindow(PerformanceTier tier) : base(640)
+    public CustomTierWindow(PerformanceTier tier) : base(640, 700)
     {
         _tier = tier;
         _defaults = PerformanceModes.Default(tier);
         Title = $"{_defaults.Name} 档位自定义";
-        MaxHeight = SystemParameters.WorkArea.Height - 40;
-
         var current = App.Host!.Tiers.Resolve(tier);
-        _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
+        _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(170) });
         _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
+        _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
 
         AddHeading("固件与系统");
         AddCombo("固件性能模式", new[]
@@ -189,31 +289,36 @@ public sealed class CustomTierWindow : DarkDialog
         if (App.Host!.Monitor.Nvidia is { PowerLimitAdjustable: true })
             AddNamedSlider("功耗墙 W", 0, 115, current.GpuPowerLimitWatts ?? 0, "保持默认", v => $"{v} W", out _powerSlider);
         else
-            AddNote("功耗墙: 本机显卡的功耗预算由整机电源管理分配, 驱动不接受客户端设置, 不可调");
+            AddNote("功耗墙：本机显卡的功耗预算由整机电源管理分配，驱动不接受客户端设置，不可调。");
 
         AddHeading("风扇");
         AddCombo("智能风扇曲线", new[] { new Choice("不控制", null) }
             .Concat(Enumerable.Range(0xA0, 0xE).Select(t => new Choice(FanTableLabel(t), t))).ToArray(), current.FanTable);
 
-        var scroll = new ScrollViewer
+        var panel = new StackPanel();
+        panel.Children.Add(TitleOf($"{_defaults.Name} 档位"));
+        panel.Children.Add(Lead("能效偏好数值越大越省电(0 偏性能, 100 偏节能)。睿频模式选「禁用」可明显降低轻载功耗, 但性能会降到基频。"));
+        panel.Children.Add(new ScrollViewer
         {
             Content = _grid,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            MaxHeight = SystemParameters.WorkArea.Height - 260,
-        };
-
-        var panel = new StackPanel();
-        panel.Children.Add(TitleOf($"{_defaults.Name} 档位"));
-        panel.Children.Add(Note("能效偏好数值越大越省电(0 偏性能, 100 偏节能)。睿频模式选「禁用」可明显降低轻载功耗, 但性能会降到基频。" +
-            "保存后这组值成为该档位的自定义配置; 点「恢复档位默认」并保存则撤销自定义。"));
-        panel.Children.Add(scroll);
-
-        var reset = MakeButton("恢复档位默认", 130);
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Margin = new Thickness(0, 6, 0, 0),
+        });
+        var reset = MakeButton("恢复档位默认", false);
         reset.Click += (_, _) => ResetToDefaults();
-        var cancel = MakeButton("取消", 86, isCancel: true);
-        var save = MakeButton("保存并应用", 130, isDefault: true);
+        reset.Margin = new Thickness(0);
+        reset.HorizontalAlignment = HorizontalAlignment.Left;
+        var cancel = MakeButton("取消", false, isCancel: true);
+        var save = MakeButton("保存并应用", true, isDefault: true);
         save.Click += (_, _) => Save();
-        panel.Children.Add(Buttons(reset, cancel, save));
+        var buttons = Buttons(cancel, save);
+        buttons.HorizontalAlignment = HorizontalAlignment.Right;
+        // “恢复档位默认”靠左, 与右侧的取消、保存分开
+        var footer = new Grid { Margin = new Thickness(0, 20, 0, 0) };
+        footer.Children.Add(reset);
+        footer.Children.Add(buttons);
+        panel.Children.Add(footer);
         Content = Frame(panel);
     }
 
@@ -223,10 +328,8 @@ public sealed class CustomTierWindow : DarkDialog
         var block = new TextBlock
         {
             Text = text,
-            FontSize = 12.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = Res<Brush>("Accent"),
-            Margin = new Thickness(0, 14, 0, 4),
+            Style = Res<Style>("CardSide"),
+            Margin = new Thickness(0, 16, 0, 6),
         };
         Grid.SetRow(block, row);
         Grid.SetColumnSpan(block, 3);
@@ -239,19 +342,18 @@ public sealed class CustomTierWindow : DarkDialog
         return _grid.RowDefinitions.Count - 1;
     }
 
-    private TextBlock Caption(string text, int row)
+    private void Caption(string text, int row)
     {
-        var caption = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 6, 12, 6) };
+        var caption = new TextBlock { Text = text, Style = Res<Style>("Label"), Margin = new Thickness(0, 6, 12, 6) };
         Grid.SetRow(caption, row);
         _grid.Children.Add(caption);
-        return caption;
     }
 
     private void AddCombo(string label, Choice[] options, object? current)
     {
         var row = NewRow();
         Caption(label, row);
-        var combo = new ComboBox { ItemsSource = options, DisplayMemberPath = nameof(Choice.Label) };
+        var combo = new ComboBox { ItemsSource = options, DisplayMemberPath = nameof(Choice.Label), Width = 320, HorizontalAlignment = HorizontalAlignment.Left };
         Select(combo, current);
         Grid.SetRow(combo, row);
         Grid.SetColumn(combo, 1);
@@ -269,16 +371,9 @@ public sealed class CustomTierWindow : DarkDialog
             TickFrequency = 1,
             IsSnapToTickEnabled = true,
             Value = value,
-            MaxWidth = SliderMaxWidth,
-            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 6, 0, 6),
         };
-        var text = new TextBlock
-        {
-            Text = format(value),
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            FontFamily = Res<FontFamily>("MonoFont"),
-        };
+        var text = new TextBlock { Text = format(value), Style = Res<Style>("MonoStrong"), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 0, 6) };
         slider.ValueChanged += (_, e) => text.Text = format((int)e.NewValue);
         Grid.SetRow(slider, row);
         Grid.SetColumn(slider, 1);
@@ -317,7 +412,7 @@ public sealed class CustomTierWindow : DarkDialog
     private void AddNote(string text)
     {
         var row = NewRow();
-        var note = Note(text);
+        var note = new TextBlock { Text = text, Style = Res<Style>("Hint"), Margin = new Thickness(0, 6, 0, 6) };
         Grid.SetRow(note, row);
         Grid.SetColumnSpan(note, 3);
         _grid.Children.Add(note);
@@ -341,7 +436,6 @@ public sealed class CustomTierWindow : DarkDialog
             _powerSlider.Value = _defaults.GpuPowerLimitWatts ?? 0;
     }
 
-    /// <summary>按值选中下拉项; 找不到时退到"不控制"项, 没有该项则退到最后一项。</summary>
     /// <summary>表号在荣耀电脑管家的“自定义风扇”五档里时, 把档位名一并标出来。</summary>
     private static string FanTableLabel(int table)
     {
@@ -349,6 +443,7 @@ public sealed class CustomTierWindow : DarkDialog
         return $"曲线表 0x{table:X2}" + (level >= 0 ? $" (自定义风扇{((FanLevel)level).Name()})" : string.Empty);
     }
 
+    /// <summary>按值选中下拉项; 找不到时退到"不控制"项, 没有该项则退到最后一项。</summary>
     private static void Select(ComboBox combo, object? value)
     {
         var options = (Choice[])combo.ItemsSource;

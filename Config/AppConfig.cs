@@ -5,7 +5,15 @@ using HHelper.Modes;
 
 namespace HHelper.Config;
 
-    /// <summary>应用配置, 保存在 %LocalAppData%\H-Helper\config.json。</summary>
+/// <summary>外观的三种取值: 跟随系统、固定浅色、固定深色。</summary>
+public enum ThemeChoice
+{
+    System,
+    Light,
+    Dark,
+}
+
+/// <summary>应用配置, 保存在 %LocalAppData%\H-Helper\config.json。</summary>
 public sealed class AppConfig
 {
     private static readonly JsonSerializerOptions Json = new()
@@ -50,6 +58,15 @@ public sealed class AppConfig
 
     /// <summary>用电池供电时自动切换到这个档位; null 表示不自动切换。HUNTER 模式在电池供电下进不去, 所以电池侧不提供 Turbo 档。</summary>
     public PerformanceTier? BatteryTier { get; set; }
+
+    /// <summary>外观: 跟随系统、固定浅色或固定深色。</summary>
+    public ThemeChoice Theme { get; set; } = ThemeChoice.System;
+
+    /// <summary>重点色预设的下标; 0 到 4 是预设, 其它值表示用 <see cref="AccentCustom"/>。</summary>
+    public int AccentPreset { get; set; }
+
+    /// <summary>自定义重点色, #RRGGBB 或 #AARRGGBB; 认不出来时退回第一个预设。</summary>
+    public string AccentCustom { get; set; } = "#1F6FEB";
 
     /// <summary>加载配置时遇到的问题(文件被别的程序占用、目录建不了); 没有时为 null。</summary>
     [System.Text.Json.Serialization.JsonIgnore]
@@ -110,6 +127,8 @@ public sealed class AppConfig
             config.LastTier = Defined(config.LastTier);
             config.AcTier = Defined(config.AcTier);
             config.BatteryTier = Defined(config.BatteryTier);
+            config.Theme = Defined<ThemeChoice>(config.Theme) ?? ThemeChoice.System;
+            config.AccentCustom ??= "#1F6FEB";
             config.TierOverrides ??= new();
             // 整组自定义是整组生效的, 其中的固件模式或电源滑块不认识时没法只丢掉一项
             foreach (var tier in config.TierOverrides

@@ -20,8 +20,6 @@ public partial class MainWindow : Window
     /// <summary>留给界面快照的日志行数上限。</summary>
     private const int MaxLogEntries = 400;
 
-    /// <summary>取自管家遥测统计的差值: 电池供电、相同 CPU 负载下, 独显在位比弹出多耗的整机功率。</summary>
-
     private readonly TrayIcon _tray;
     /// <summary>日志行的文本。面板不显示日志; 界面快照不写日志文件, 只能从这里取。</summary>
     private readonly List<string> _log = new();
@@ -35,7 +33,7 @@ public partial class MainWindow : Window
     /// <summary>在途的管家进程查询; 读到结果后清空。</summary>
     private System.Threading.Tasks.Task<string[]>? _managerQuery;
 
-    /// <summary>驱动更新页里的一行: 这一项的本机状态、版本文字、状态位。</summary>
+    /// <summary>驱动更新页里的一行: 这一项在本机的状态, 以及版本栏与状态栏的控件。</summary>
     private sealed record DriverRow(DriverState State, TextBlock Version, Border Status);
 
     private readonly List<DriverRow> _driverRows = new();
@@ -53,6 +51,8 @@ public partial class MainWindow : Window
     /// <summary>界面线程取走后台线程送来的东西的窗口定时器。</summary>
     private const uint PumpTimerId = 1;
     private const uint PumpMilliseconds = 200;
+    private const int WmTimer = 0x0113;
+    private const int WmSettingChange = 0x001A;
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern UIntPtr SetTimer(IntPtr window, uint id, uint milliseconds, IntPtr callback);
@@ -67,15 +67,23 @@ public partial class MainWindow : Window
         System.Windows.Interop.HwndSource.FromHwnd(handle)?.AddHook(PumpHook);
     }
 
-    /// <summary>WM_TIMER: 定时器消息由界面线程自己的消息循环在空闲时给出, 不需要别的线程来唤醒。</summary>
+    /// <summary>
+    /// WM_TIMER: 定时器消息由界面线程自己的消息循环在空闲时给出, 不需要别的线程来唤醒。
+    /// WM_SETTINGCHANGE: 系统主题变了, 跟随系统时换调色板。
+    /// </summary>
     private IntPtr PumpHook(IntPtr window, int message, IntPtr wparam, IntPtr lparam, ref bool handled)
     {
-        if (message == 0x0113 && (uint)wparam == PumpTimerId)
+        if (message == WmTimer && (uint)wparam == PumpTimerId)
         {
             if (Interlocked.Exchange(ref _pendingSnapshot, null) is { } snapshot)
                 Render(snapshot);
             while (_pendingUi.TryDequeue(out var action))
                 action();
+        }
+        else if (message == WmSettingChange && System.Runtime.InteropServices.Marshal.PtrToStringUni(lparam) == "ImmersiveColorSet")
+        {
+            ThemeManager.Apply(App.Host!.Config);
+            SyncAccentSwatches();
         }
         return IntPtr.Zero;
     }
@@ -87,7 +95,6 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _tray = tray;
-        MaxHeight = SystemParameters.WorkArea.Height - TrayGap * 2;
         AppendLog(ActionGate.DryRun
             ? "演练模式: 所有写操作只记录不执行。"
             : "档位、显卡模式、自定义风扇、刷新率、充电上限与频率上限的改动会直接下发到硬件。");
@@ -96,18 +103,24 @@ public partial class MainWindow : Window
         if (App.Host!.Config.LoadNote is { } loadNote)
             AppendLog(loadNote);
 
+        BuildAccentSwatches();
+        SyncAccentSwatches();
         _syncingControls = true;
         AutoStartCheck.IsChecked = App.Host!.Settings.AutoStart;
-        RestoreTierCheck.IsChecked = App.Host!.Config.RestoreTierOnStart;
-        ConfirmGpuCheck.IsChecked = App.Host!.Config.ConfirmGpuSwitch;
-        BatteryRefreshCheck.IsChecked = App.Host!.Config.BatteryRefreshRate > 0;
-        DriverAutoCheck.IsChecked = App.Host!.Config.CheckDriversOnStart;
-        DriverSummary.Text = App.Host!.Config.CheckDriversOnStart ? "稍后自动检查" : "未检查";
+        StartMinimizedCheck.IsChecked = App.Host.Config.StartMinimized;
+        CloseToTrayCheck.IsChecked = App.Host.Config.CloseToTray;
+        RestoreTierCheck.IsChecked = App.Host.Config.RestoreTierOnStart;
+        ConfirmGpuCheck.IsChecked = App.Host.Config.ConfirmGpuSwitch;
+        BatteryRefreshCheck.IsChecked = App.Host.Config.BatteryRefreshRate > 0;
+        DriverAutoCheck.IsChecked = App.Host.Config.CheckDriversOnStart;
+        DriverAutoCheckSetting.IsChecked = App.Host.Config.CheckDriversOnStart;
+        DriverSummary.Text = App.Host.Config.CheckDriversOnStart ? "稍后自动检查" : "未检查";
         AcTierBox.ItemsSource = PowerTierChoices(onAc: true);
         BatteryTierBox.ItemsSource = PowerTierChoices(onAc: false);
-        AcTierBox.SelectedItem = PowerTierLabel(App.Host!.Config.AcTier);
-        BatteryTierBox.SelectedItem = PowerTierLabel(App.Host!.Config.BatteryTier);
+        AcTierBox.SelectedItem = PowerTierLabel(App.Host.Config.AcTier);
+        BatteryTierBox.SelectedItem = PowerTierLabel(App.Host.Config.BatteryTier);
         _syncingControls = false;
+        SyncThemeButtons();
 
         // 界面只经 host 做操作。后端的消息从后台线程来时, 由界面线程的定时器 (PumpHook) 取走: 独显被系统移除的途中,
         // 从后台线程唤醒界面线程的调用要到移除结束才返回, 面板的采集线程会被它拖住
@@ -135,7 +148,6 @@ public partial class MainWindow : Window
             AppendLog(TimerResolution.Describe());
 
         _ = LoadDriverStatesAsync();
-        TierSummary.Text = "正在读取电脑当前的性能状态…";
         BuildRefreshButtons();
         UpdatePrivilegeBadge();
 
@@ -143,10 +155,10 @@ public partial class MainWindow : Window
         {
             PlaceNearTray();
             Ready?.Invoke();
-            if (App.Host!.Config.RestoreTierOnStart && App.Host!.Config.LastTier is { } tier && !ActionGate.DryRun)
+            if (App.Host!.Config.RestoreTierOnStart && App.Host.Config.LastTier is { } tier && !ActionGate.DryRun)
                 _ = ApplyTierAsync(tier);
             // 快照模式不写日志文件, 只渲染界面, 也不联网; 启动后等硬件监控先稳定下来再查
-            if (LogBook.Enabled && App.Host!.Config.CheckDriversOnStart)
+            if (LogBook.Enabled && App.Host.Config.CheckDriversOnStart)
             {
                 var autoCheck = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
                 autoCheck.Tick += async (_, _) =>
@@ -278,8 +290,10 @@ public partial class MainWindow : Window
 
     private void UpdatePrivilegeBadge()
     {
-        PrivilegeText.Text = App.Host!.Monitor.IsElevated ? "管理员" : "标准权限";
-        ElevateButton.Visibility = App.Host!.Monitor.IsElevated ? Visibility.Collapsed : Visibility.Visible;
+        var elevated = App.Host!.Monitor.IsElevated;
+        PrivilegeText.Text = elevated ? "管理员" : "标准权限";
+        ElevateButton.Visibility = elevated ? Visibility.Collapsed : Visibility.Visible;
+        PrivilegeHint.Text = elevated ? "已以管理员身份运行" : "标准权限下读不到 CPU 封装功耗，多数写操作会失败";
     }
 
     private void BuildRefreshButtons()
@@ -289,14 +303,14 @@ public partial class MainWindow : Window
         if (rates.Count == 0)
             rates = new List<uint> { 60, 120, 165 };
         RefreshPanel.Children.Clear();
-        for (var i = 0; i < rates.Count; i++)
+        RefreshPanel.Columns = rates.Count;
+        foreach (var rate in rates)
         {
             var button = new ToggleButton
             {
-                Style = (Style)FindResource("SegmentSmall"),
-                Content = $"{rates[i]} Hz",
-                Tag = rates[i],
-                Margin = new Thickness(i == 0 ? 0 : 6, 0, i == rates.Count - 1 ? 0 : 6, 0),
+                Style = (Style)FindResource("Segment"),
+                Content = $"{rate} Hz",
+                Tag = rate,
             };
             button.Click += Refresh_Click;
             RefreshPanel.Children.Add(button);
@@ -307,6 +321,20 @@ public partial class MainWindow : Window
 
     private static string Watts(double? value) => value is { } w ? w.ToString("F1") : "--";
 
+    /// <summary>把若干段文字拼进状态栏的一格: 分隔点用次要色, 其余用正文色。</summary>
+    private static void Fill(TextBlock target, params (string Text, bool Muted)[] parts)
+    {
+        var muted = (Brush)target.FindResource("Fg3");
+        target.Inlines.Clear();
+        foreach (var (text, isMuted) in parts)
+        {
+            var run = new Run(text);
+            if (isMuted)
+                run.Foreground = muted;
+            target.Inlines.Add(run);
+        }
+    }
+
     private void Render(HardwareSnapshot s)
     {
         _latest = s;
@@ -315,54 +343,92 @@ public partial class MainWindow : Window
             _firmware = App.Host!.FirmwareVersion() ?? "--";
             FirmwareText.Text = $"BIOS {_firmware}";
         }
-        var fans = s.Fan0Rpm is null && s.Fan1Rpm is null ? "风扇 --" : $"风扇 {s.Fan0Rpm ?? 0} / {s.Fan1Rpm ?? 0} RPM";
-        CpuLine.Text = $"CPU    {Temp(s.CpuTemperature)}°C  ·  {Watts(s.CpuPackageWatts)} W  ·  {fans}";
-        GpuLine.Text = s.Nvidia is { } gpu
-            ? $"4060   {gpu.TemperatureC}°C  ·  {gpu.PowerWatts:F1} W  ·  P{gpu.PerfState} {gpu.GraphicsClockMhz} MHz  ·  负载 {gpu.GpuUtilization}%"
-            : $"4060   {s.GpuMissingText}";
-        BatteryLine.Text = s.Battery is { } battery
-            ? $"电池    {battery.Percent:F0}%  ·  {(battery.OnAc ? "接适配器" : "电池供电")}{(battery.OnAc && s.AcWatts is > 0 ? $" ({s.AcWatts} W)" : string.Empty)}  ·  整机 {(battery.Discharging ? battery.SystemWatts.ToString("F1") : "--")} W  ·  续航 {(battery.RuntimeLeft is { } left ? $"{(int)left.TotalHours} 小时 {left.Minutes:00} 分" : "--")}"
-            : "电池    --";
-        StateLine.Text = $"固件 {s.ModeText}{(s.ModeSwitching ? "(切换中)" : "")} · 独显 {s.DgpuText} · 滑块 {TierService.OverlayName(s.Overlay)} · 方案 {s.ActiveScheme ?? "--"} · 内屏 {s.InternalPanelText}";
 
+        // ── 状态条 ──
+        var fans = s.Fan0Rpm is null && s.Fan1Rpm is null ? "风扇 --" : $"风扇 {s.Fan0Rpm ?? 0}/{s.Fan1Rpm ?? 0}";
+        Fill(CpuTele, ($"{Temp(s.CpuTemperature)}°C", false), (" · ", true), ($"{Watts(s.CpuPackageWatts)} W", false), (" · ", true), (fans, false));
+        if (s.Nvidia is { } gpu)
+            Fill(GpuTele, ($"{gpu.TemperatureC}°C", false), (" · ", true), ($"{gpu.PowerWatts:F1} W", false), (" · ", true),
+                ($"P{gpu.PerfState} {gpu.GraphicsClockMhz} MHz", false), (" · ", true), ($"{gpu.GpuUtilization}%", false));
+        else
+            Fill(GpuTele, (s.GpuMissingText, false));
+        if (s.Battery is { } battery)
+        {
+            var parts = new List<(string, bool)> { ($"{battery.Percent:F0}%", false), (" · ", true) };
+            if (battery.OnAc)
+            {
+                parts.Add(("接适配器", false));
+                if (s.AcWatts is > 0)
+                    parts.Add(($" {s.AcWatts} W", false));
+            }
+            else
+            {
+                parts.Add(("电池供电", false));
+                parts.Add((" · ", true));
+                parts.Add(($"整机 {battery.SystemWatts:F1} W", false));
+                if (battery.RuntimeLeft is { } left)
+                    parts.Add((" · ", true));
+                if (battery.RuntimeLeft is { } span)
+                    parts.Add(($"续航 {(int)span.TotalHours} 小时 {span.Minutes:00} 分", false));
+            }
+            Fill(BatteryTele, parts.ToArray());
+        }
+        else
+            Fill(BatteryTele, ("--", false));
+        Fill(StateTele,
+            (s.ModeText + (s.ModeSwitching ? "(切换中)" : ""), false), (" · ", true),
+            ($"独显{s.DgpuText}", false), (" · ", true),
+            (TierService.OverlayName(s.Overlay), false));
+        StateTele.ToolTip = $"电源方案 {s.ActiveScheme ?? "--"} · 电源滑块 {TierService.OverlayName(s.Overlay)} · 内屏由{s.InternalPanelText}输出";
+
+        // ── 显卡模式 ──
         var detected = GpuModeService.Detect(s);
         if (App.Host!.GpuModes.SwitchingTo is { } target)
         {
-            GpuModeText.Text = $"切换中: 正在切到{GpuSwitchPlan.Name(target)}";
-            GpuHint.Text = _gpuProgress ?? "正在切换…";
+            GpuModeText.Text = $"切换中：正在切到{GpuSwitchPlan.Name(target)}";
+            if (_gpuFailure is null)
+                SetNote(GpuDot, GpuHint, _gpuProgress ?? "正在切换…", Tone.Plain);
         }
         else
         {
-            GpuModeText.Text = $"当前: {(detected is { } mode ? GpuSwitchPlan.Name(mode) : "切换中或未知")}";
-            GpuHint.Text = detected switch
-            {
-                GpuMode.Hybrid => "独显保持可用, 内屏由核显输出。4060 空闲时功耗偏高, 不需要它时用「集显」更省电。",
-                GpuMode.Eco => "独显已弹出, 整机功耗最低。需要独显时点「混合」, 接入一般只需几秒。",
-                GpuMode.DgpuDirect => "内屏由独显输出, 延迟最低。",
-                _ => "独显状态与内屏显示源不在三种模式之内, 点任一模式可归位。",
-            };
+            GpuModeText.Text = $"当前：{(detected is { } mode ? GpuSwitchPlan.Name(mode) : "切换中或未知")}";
+            if (_gpuFailure is null)
+                SetNote(GpuDot, GpuHint, detected switch
+                {
+                    GpuMode.Hybrid => "独显保持可用，内屏由核显输出。4060 空闲时功耗偏高，不需要它时用「集显」更省电。",
+                    GpuMode.Eco => "独显已弹出，整机功耗最低。需要独显时点「混合」，接入一般只需几秒。",
+                    GpuMode.DgpuDirect => "内屏由独显输出，延迟最低。",
+                    _ => "独显状态与内屏显示源不在三种模式之内，点任一模式可归位。",
+                }, Tone.Plain);
         }
-        PanelText.Text = $"内屏 {s.RefreshHz} Hz · 由 {s.InternalPanelText} 输出";
+
+        // ── 屏幕刷新率 ──
+        if (_refreshFailure is null)
+            SetNote(RefreshDot, PanelText, $"内屏 {s.RefreshHz} Hz · 由 {s.InternalPanelText} 输出。锁屏期间系统不接受变更，解锁后再点。", Tone.Plain);
+
+        // ── 4060 限制 ──
         var adjustable = s.Nvidia is { PowerLimitAdjustable: true };
         if (s.Nvidia is { EnforcedLimitMilliwatts: > 0 } seen && _enforcedLimitAtStart == 0)
             _enforcedLimitAtStart = seen.EnforcedLimitMilliwatts;
         PowerSlider.Visibility = adjustable ? Visibility.Visible : Visibility.Collapsed;
+        PowerNote.Visibility = adjustable ? Visibility.Collapsed : Visibility.Visible;
         if (!adjustable)
             PowerText.Text = s.Nvidia is { EnforcedLimitMilliwatts: > 0 } shown ? $"{shown.EnforcedLimitWatts:F0} W" : "--";
         GpuLockText.Text = s.Nvidia is { } n
-            ? $"P0 固有范围 {n.P0MinClockMhz}~{n.P0MaxClockMhz} MHz · {(n.LockedMaxMhz > 0 ? $"已锁定 {n.LockedMinMhz}~{n.LockedMaxMhz} MHz" : "未锁定")} · "
-                + (adjustable
-                    ? $"功耗墙 {n.EnforcedLimitWatts:F0} W (可调 {n.PowerLimitMinMilliwatts / 1000.0:F0}~{n.PowerLimitMaxMilliwatts / 1000.0:F0} W)"
-                    : $"功耗墙 {n.EnforcedLimitWatts:F0} W, 由整机电源管理分配、不可调")
-            : "独显不在位; 频率上限会在它重新在位后下发";
-        ChargeText.Text = s.Charge is { } charge ? $"当前阈值: 低于 {charge.Start}% 开始充, 到 {charge.Stop}% 停止" : "当前阈值: --";
-        BatteryDetail.Text = s.Battery is { } b
-            ? $"{b.RemainingMilliwattHours / 1000.0:F1} / {b.FullChargedMilliwattHours / 1000.0:F1} Wh · 健康度 {b.Health:F1}%"
-            : string.Empty;
+            ? $"P0 固有范围 {n.P0MinClockMhz}~{n.P0MaxClockMhz} MHz · {(n.LockedMaxMhz > 0 ? $"已锁定 {n.LockedMinMhz}~{n.LockedMaxMhz} MHz" : "未锁定")}"
+            : "独显不在位；频率上限会在它重新在位后下发";
+
+        // ── 充电上限 ──
+        var chargeParts = new List<string>();
+        if (s.Charge is { } charge)
+            chargeParts.Add($"{charge.Start}% 起充、{charge.Stop}% 停充");
+        if (s.Battery is { } b)
+            chargeParts.Add($"{b.RemainingMilliwattHours / 1000.0:F1} / {b.FullChargedMilliwattHours / 1000.0:F1} Wh · 健康度 {b.Health:F1}%");
+        ChargeText.Text = chargeParts.Count > 0 ? string.Join(" · ", chargeParts) : "写入 BIOS，断电重启后仍有效";
 
         SyncSelections(s, detected);
-        if (!_tierSummaryWritten && App.Host!.Tiers.Current is null)
-            ShowInheritedTierSummary(s);
+        if (!_tierSummaryWritten && App.Host.Tiers.Current is null)
+            SetNote(TierDot, TierSummary, App.Host.Tiers.DescribeCurrent(s, _shownTier), Tone.Plain);
         RenderFan(s);
         // 列出进程的系统调用有时要等独显被移除结束才返回 (见过 160 秒), 所以放在线程池上, 同一时间最多一个在途,
         // 没有新的结果时沿用上一次的。独显弹出或接入的途中不发起查询
@@ -396,7 +462,7 @@ public partial class MainWindow : Window
 
     private string TierName() => (App.Host!.Tiers.Current ?? _shownTier) is { } tier ? PerformanceModes.Default(tier).Name : "自动";
 
-    private const string NoAutoTier = "不自动";
+    private const string NoAutoTier = "不自动切换";
 
     private static string[] PowerTierChoices(bool onAc) =>
         onAc ? [NoAutoTier, "静音", "均衡", "性能", "Turbo"] : [NoAutoTier, "静音", "均衡", "性能"];
@@ -405,6 +471,24 @@ public partial class MainWindow : Window
 
     private static PerformanceTier? PowerTierFromLabel(string label) =>
         PerformanceModes.Defaults.FirstOrDefault(p => p.Name == label)?.Tier;
+
+    /// <summary>说明文字的语气: 决定文字与前面那个圆点的颜色。</summary>
+    private enum Tone { Plain, Ok, Warn, Danger }
+
+    private static void SetNote(Border dot, TextBlock text, string content, Tone tone)
+    {
+        text.Text = content;
+        text.Style = (Style)text.FindResource(tone switch { Tone.Ok => "NoteOk", Tone.Warn => "NoteWarn", Tone.Danger => "NoteDanger", _ => "Note" });
+        dot.Style = (Style)dot.FindResource(tone switch { Tone.Ok => "DotOk", Tone.Warn => "DotWarn", Tone.Danger => "DotDanger", _ => "Dot" });
+    }
+
+    private static Tone ToneFor(Outcome outcome) => outcome switch
+    {
+        Outcome.Done => Tone.Ok,
+        Outcome.Partial => Tone.Warn,
+        Outcome.Failed => Tone.Danger,
+        _ => Tone.Plain,
+    };
 
     /// <summary>
     /// 选定某个供电方式下的档位后立即应用, 前提是当前正处在该供电方式下;
@@ -426,11 +510,14 @@ public partial class MainWindow : Window
             await host.Tiers.ApplyForPowerAsync(onAc);
     }
 
-    /// <summary>固件性能模式被别的程序改掉时, 把后端给的提示记进日志。</summary>
+    /// <summary>固件性能模式被别的程序改掉时, 把后端给的提示显示在档位说明里。</summary>
     private void NoteExternalModeChange(HardwareSnapshot s)
     {
         if (App.Host!.Tiers.ExternalModeChange(s) is { } note)
+        {
             AppendLog(note);
+            SetNote(TierDot, TierSummary, note, Tone.Warn);
+        }
     }
 
     /// <summary>面板与托盘上显示的档位: H-Helper 下发的, 没有下发过时按硬件当前的状态识别。</summary>
@@ -438,6 +525,10 @@ public partial class MainWindow : Window
 
     /// <summary>显卡切换过程中最近的一条进度说明, 切换进行中显示在显卡模式卡片里。</summary>
     private string? _gpuProgress;
+    /// <summary>显卡切换没有成功时的原因; 一直显示到下一次点显卡模式。</summary>
+    private string? _gpuFailure;
+    /// <summary>刷新率切换没有成功时的原因; 一直显示到下一次点刷新率。</summary>
+    private string? _refreshFailure;
 
     /// <summary>档位说明已经写入过下发结果。此后它归下发结果所有, 不跟着硬件当前状态改写。</summary>
     private bool _tierSummaryWritten;
@@ -446,23 +537,18 @@ public partial class MainWindow : Window
     {
         // 固件切换途中的读数还在旧档位与新档位之间, 不拿来识别
         if (!s.ModeSwitching && !App.Host!.Tiers.Busy)
-            _shownTier = App.Host!.Tiers.Detect(s);
-        foreach (var button in Descendants<ToggleButton>(Panel))
-        {
-            var tag = button.Tag?.ToString();
-            // 纯数字的标记也能被 Enum.TryParse 解析成功, 刷新率与充电上限的按钮要先按数字判断
-            if (uint.TryParse(tag, out var number))
-                button.IsChecked = button.Parent == RefreshPanel ? s.RefreshHz == number : s.Charge?.Stop == number;
-            else if (Enum.TryParse<PerformanceTier>(tag, out var tier))
-                button.IsChecked = _shownTier == tier;
-            else if (Enum.TryParse<GpuMode>(tag, out var mode))
-                // 切换进行中显示目标: 独显接回之后、内屏切过去之前, 硬件短暂处于混合模式
-                button.IsChecked = (App.Host!.GpuModes.SwitchingTo ?? detected) == mode;
-        }
+            _shownTier = App.Host.Tiers.Detect(s);
+        // 切换进行中显示目标: 独显接回之后、内屏切过去之前, 硬件短暂处于混合模式
+        var shownMode = App.Host!.GpuModes.SwitchingTo ?? detected;
+        foreach (var card in TierPanel.Children.OfType<ToggleButton>())
+            card.IsChecked = Enum.TryParse<PerformanceTier>(card.Tag as string, out var tier) && _shownTier == tier;
+        foreach (var row in ModePanel.Children.OfType<ToggleButton>())
+            row.IsChecked = Enum.TryParse<GpuMode>(row.Tag as string, out var mode) && shownMode == mode;
+        foreach (var button in RefreshPanel.Children.OfType<ToggleButton>())
+            button.IsChecked = button.Tag is uint hz && s.RefreshHz == hz;
+        foreach (var button in ChargePanel.Children.OfType<ToggleButton>())
+            button.IsChecked = button.Tag is int limit && s.Charge?.Stop == limit;
     }
-
-    /// <summary>打开面板后还没有下发过档位: 说明电脑现在处于哪个档位的状态。</summary>
-    private void ShowInheritedTierSummary(HardwareSnapshot s) => TierSummary.Text = App.Host!.Tiers.DescribeCurrent(s, _shownTier);
 
     /// <summary>
     /// 自定义风扇: 选中的档位、固件当前选中的表, 以及这个选择现在是否在生效。
@@ -473,9 +559,8 @@ public partial class MainWindow : Window
         var host = App.Host!;
         var level = host.Tiers.CustomFan;
         _syncingControls = true;
-        FanAutoButton.IsChecked = level is null;
         foreach (var button in FanLevelPanel.Children.OfType<ToggleButton>())
-            button.IsChecked = level is not null && button.Tag as string == "Fan:" + level;
+            button.IsChecked = button.Tag as string == (level is null ? "Fan:Auto" : "Fan:" + level);
         _syncingControls = false;
         FanHint.Text = host.Tiers.DescribeFan(s, _managerProcesses.Length > 0);
     }
@@ -500,19 +585,7 @@ public partial class MainWindow : Window
             RenderFan(snapshot);
     }
 
-    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
-    {
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is T match)
-                yield return match;
-            foreach (var nested in Descendants<T>(child))
-                yield return nested;
-        }
-    }
-
-    // ---- 事件 ----
+    // ---- 窗口 ----
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
@@ -528,10 +601,11 @@ public partial class MainWindow : Window
         HideToTray();
     }
 
-
     private void Minimize_Click(object sender, RoutedEventArgs e) => HideToTray();
 
     private void Exit_Click(object sender, RoutedEventArgs e) => App.ExitApplication();
+
+    // ---- 性能档位 ----
 
     private async void Tier_Click(object sender, RoutedEventArgs e)
     {
@@ -554,37 +628,37 @@ public partial class MainWindow : Window
         _syncingControls = true;
         ClockSlider.Value = ClockScale.ToPosition(profile.GpuClockMaxMhz);
         _syncingControls = false;
-        ShowSummary(result.Message, BrushFor(result.Outcome));
+        SetNote(TierDot, TierSummary, result.Message, ToneFor(result.Outcome));
+        _tierSummaryWritten = true;
         if (_latest is { } snapshot)
             SyncSelections(snapshot, GpuModeService.Detect(snapshot));
-    }
-
-    /// <summary>结局对应的颜色: 部分完成用提醒色, 失败用危险色, 其余沿用默认。</summary>
-    private Brush? BrushFor(Outcome outcome) => outcome switch
-    {
-        Outcome.Partial => (Brush)FindResource("Warn"),
-        Outcome.Failed => (Brush)FindResource("Danger"),
-        _ => null,
-    };
-
-    private void ShowSummary(string text, Brush? emphasis)
-    {
-        _tierSummaryWritten = true;
-        TierSummary.Text = text;
-        if (emphasis is null)
-            TierSummary.ClearValue(TextBlock.ForegroundProperty);
-        else
-            TierSummary.Foreground = emphasis;
     }
 
     /// <summary>交还给固件管理, 结果写进档位说明; 面板按钮与托盘菜单共用。</summary>
     public async Task RestoreAutomaticAsync()
     {
         var result = await App.Host!.Tiers.RestoreAutomaticAsync();
-        ShowSummary(result.Message, BrushFor(result.Outcome));
+        SetNote(TierDot, TierSummary, result.Message, ToneFor(result.Outcome));
+        _tierSummaryWritten = true;
         if (_latest is { } current)
             SyncSelections(current, GpuModeService.Detect(current));
     }
+
+    private async void CustomTier_Click(object sender, RoutedEventArgs e)
+    {
+        var tier = App.Host!.Tiers.Current ?? PerformanceTier.Balanced;
+        var dialog = new CustomTierWindow(tier) { Owner = this };
+        if (dialog.ShowDialog() == true)
+        {
+            if (dialog.Saved is { Ok: false } saved)
+                AppendLog(saved.Message);
+            await ApplyTierAsync(tier);
+        }
+    }
+
+    private async void RestoreAuto_Click(object sender, RoutedEventArgs e) => await RestoreAutomaticAsync();
+
+    // ---- 显卡模式 ----
 
     private async void GpuMode_Click(object sender, RoutedEventArgs e)
     {
@@ -597,7 +671,7 @@ public partial class MainWindow : Window
             AppendLog("上一次显卡切换还在进行, 等它结束后再点");
             return;
         }
-        GpuResult.Visibility = Visibility.Collapsed;
+        _gpuFailure = null;
         var plan = host.GpuModes.Plan(mode, _latest);
         if (plan.AlreadyThere)
         {
@@ -618,42 +692,36 @@ public partial class MainWindow : Window
         var result = await host.GpuModes.SwitchAsync(mode, _latest);
         if (!result.Ok)
         {
-            GpuResult.Text = result.Message;
-            GpuResult.Visibility = Visibility.Visible;
+            _gpuFailure = result.Message;
+            SetNote(GpuDot, GpuHint, result.Message, ToneFor(result.Outcome));
         }
     }
+
+    // ---- 屏幕刷新率与充电上限 ----
 
     private async void Refresh_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not ToggleButton { Tag: uint hz })
             return;
+        _refreshFailure = null;
         var result = await App.Host!.Display.SetRefreshRateAsync(hz);
-        if (!result.Ok)
-            AppendLog(result.Message);
+        if (result.Ok)
+            return;
+        _refreshFailure = result.Message;
+        AppendLog(result.Message);
+        SetNote(RefreshDot, PanelText, result.Message, ToneFor(result.Outcome));
     }
 
     private async void Charge_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not ToggleButton { Tag: string tag } || !int.TryParse(tag, out var limit))
+        if (sender is not ToggleButton { Tag: string tag } || !tag.StartsWith("Charge:") || !int.TryParse(tag.AsSpan("Charge:".Length), out var limit))
             return;
         var result = await App.Host!.Charge.SetLimitAsync(limit);
         if (!result.Ok)
             AppendLog(result.Message);
     }
 
-    private async void CustomTier_Click(object sender, RoutedEventArgs e)
-    {
-        var tier = App.Host!.Tiers.Current ?? PerformanceTier.Balanced;
-        var dialog = new CustomTierWindow(tier) { Owner = this };
-        if (dialog.ShowDialog() == true)
-        {
-            if (dialog.Saved is { Ok: false } saved)
-                AppendLog(saved.Message);
-            await ApplyTierAsync(tier);
-        }
-    }
-
-    private async void RestoreAuto_Click(object sender, RoutedEventArgs e) => await RestoreAutomaticAsync();
+    // ---- 4060 限制 ----
 
     private async void ResetGpu_Click(object sender, RoutedEventArgs e)
     {
@@ -704,6 +772,8 @@ public partial class MainWindow : Window
             AppendLog(result.Message);
     }
 
+    // ---- 设置页 ----
+
     private void AutoStart_Changed(object sender, RoutedEventArgs e)
     {
         if (_syncingControls)
@@ -718,18 +788,40 @@ public partial class MainWindow : Window
         _syncingControls = false;
     }
 
+    private void StartMinimized_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingControls)
+            return;
+        var saved = App.Host!.Settings.Update(settings => settings.StartMinimized = StartMinimizedCheck.IsChecked == true);
+        if (!saved.Ok)
+            AppendLog(saved.Message);
+    }
+
+    private void CloseToTray_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingControls)
+            return;
+        var saved = App.Host!.Settings.Update(settings => settings.CloseToTray = CloseToTrayCheck.IsChecked == true);
+        if (!saved.Ok)
+            AppendLog(saved.Message);
+    }
+
     private void RestoreTier_Changed(object sender, RoutedEventArgs e)
     {
         if (_syncingControls)
             return;
-        App.Host!.Settings.Update(settings => settings.RestoreTierOnStart = RestoreTierCheck.IsChecked == true);
+        var saved = App.Host!.Settings.Update(settings => settings.RestoreTierOnStart = RestoreTierCheck.IsChecked == true);
+        if (!saved.Ok)
+            AppendLog(saved.Message);
     }
 
     private void ConfirmGpu_Changed(object sender, RoutedEventArgs e)
     {
         if (_syncingControls)
             return;
-        App.Host!.Settings.Update(settings => settings.ConfirmGpuSwitch = ConfirmGpuCheck.IsChecked == true);
+        var saved = App.Host!.Settings.Update(settings => settings.ConfirmGpuSwitch = ConfirmGpuCheck.IsChecked == true);
+        if (!saved.Ok)
+            AppendLog(saved.Message);
     }
 
     private void BatteryRefresh_Changed(object sender, RoutedEventArgs e)
@@ -744,6 +836,23 @@ public partial class MainWindow : Window
             _ = host.Automation.SwitchRefreshForPowerAsync(false);
     }
 
+    /// <summary>驱动页与设置页各有一个开关, 改一处两处一起动。</summary>
+    private void DriverAutoCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingControls)
+            return;
+        var enabled = (sender as CheckBox)?.IsChecked == true;
+        var saved = App.Host!.Settings.Update(settings => settings.CheckDriversOnStart = enabled);
+        if (!saved.Ok)
+            AppendLog(saved.Message);
+        _syncingControls = true;
+        DriverAutoCheck.IsChecked = enabled;
+        DriverAutoCheckSetting.IsChecked = enabled;
+        _syncingControls = false;
+        if (_driverCheck is null && !_driverBusy)
+            DriverSummary.Text = enabled ? "稍后自动检查" : "未检查";
+    }
+
     private void Elevate_Click(object sender, RoutedEventArgs e)
     {
         if (App.RestartElevated(ActionGate.DryRun, false))
@@ -752,31 +861,104 @@ public partial class MainWindow : Window
             AppendLog("提权被取消或失败; 未提权时读不到 CPU 封装功耗");
     }
 
+    // ---- 外观 ----
+
+    private void Theme_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleButton { Tag: string tag } || !tag.StartsWith("Theme:") || !Enum.TryParse<ThemeChoice>(tag.AsSpan("Theme:".Length), out var mode))
+            return;
+        var saved = App.Host!.Settings.Update(settings => settings.Theme = mode);
+        if (!saved.Ok)
+            AppendLog(saved.Message);
+        ThemeManager.Apply(App.Host.Config);
+        SyncThemeButtons();
+        SyncAccentSwatches();
+    }
+
+    private void SyncThemeButtons()
+    {
+        var mode = App.Host!.Config.Theme;
+        foreach (var button in ThemePanel.Children.OfType<ToggleButton>())
+            button.IsChecked = button.Tag as string == "Theme:" + mode;
+    }
+
+    private void BuildAccentSwatches()
+    {
+        AccentPanel.Children.Clear();
+        for (var index = 0; index < ThemeManager.PresetNames.Length; index++)
+        {
+            var swatch = new ToggleButton
+            {
+                Style = (Style)FindResource("Swatch"),
+                Tag = index,
+                ToolTip = ThemeManager.PresetNames[index],
+            };
+            swatch.Click += Accent_Click;
+            AccentPanel.Children.Add(swatch);
+        }
+    }
+
+    /// <summary>色块的颜色跟着主题走, 选中状态跟着配置走。</summary>
+    private void SyncAccentSwatches()
+    {
+        var dark = ThemeManager.IsDark;
+        var index = 0;
+        foreach (var swatch in AccentPanel.Children.OfType<ToggleButton>())
+        {
+            swatch.Background = new SolidColorBrush(dark ? ThemeManager.PresetDark[index] : ThemeManager.PresetLight[index]);
+            swatch.IsChecked = App.Host!.Config.AccentPreset == index;
+            index++;
+        }
+    }
+
+    private void Accent_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleButton { Tag: int preset })
+            return;
+        var saved = App.Host!.Settings.Update(settings => settings.AccentPreset = preset);
+        if (!saved.Ok)
+            AppendLog(saved.Message);
+        ThemeManager.Apply(App.Host.Config);
+        SyncAccentSwatches();
+    }
+
+    private void AccentCustom_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ColorPickerWindow(ThemeManager.Accent) { Owner = this };
+        if (dialog.ShowDialog() != true)
+            return;
+        var saved = App.Host!.Settings.Update(settings =>
+        {
+            settings.AccentPreset = -1;
+            settings.AccentCustom = dialog.ColorHex;
+        });
+        if (!saved.Ok)
+            AppendLog(saved.Message);
+        ThemeManager.Apply(App.Host.Config);
+        SyncAccentSwatches();
+    }
+
+    // ---- 页签 ----
+
+    /// <summary>切换页签: performance(默认)、drivers、settings。</summary>
+    public void ShowTab(string? tab)
+    {
+        var page = tab switch { "drivers" => 1, "settings" => 2, _ => 0 };
+        PerformanceTab.IsChecked = page == 0;
+        DriverTab.IsChecked = page == 1;
+        SettingsTab.IsChecked = page == 2;
+        PerformancePage.Visibility = page == 0 ? Visibility.Visible : Visibility.Collapsed;
+        DriverPage.Visibility = page == 1 ? Visibility.Visible : Visibility.Collapsed;
+        SettingsPage.Visibility = page == 2 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    public void ShowDriverPage() => ShowTab("drivers");
+
+    private void Tab_Click(object sender, RoutedEventArgs e) => ShowTab((sender as ToggleButton)?.Tag as string);
+
     // ---- 驱动更新页 ----
 
     private async void DriverCheck_Click(object sender, RoutedEventArgs e) => await CheckDriversAsync();
-
-    private void DriverAutoCheck_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_syncingControls)
-            return;
-        App.Host!.Settings.Update(settings => settings.CheckDriversOnStart = DriverAutoCheck.IsChecked == true);
-    }
-
-    /// <summary>切换面板的两页: 性能设置, 或驱动更新。</summary>
-    private void ShowPage(bool drivers)
-    {
-        PerformanceTab.IsChecked = !drivers;
-        DriverTab.IsChecked = drivers;
-        PerformancePage.Visibility = drivers ? Visibility.Collapsed : Visibility.Visible;
-        DriverPage.Visibility = drivers ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    public void ShowDriverPage() => ShowPage(true);
-
-    private void Tab_Click(object sender, RoutedEventArgs e) => ShowPage(ReferenceEquals(sender, DriverTab));
-
-    private void DriverBadge_Click(object sender, MouseButtonEventArgs e) => ShowDriverPage();
 
     /// <summary>面板启动后先列出本机每一项的版本, 这时不联网; 查过服务器之后再标出哪些可更新。</summary>
     private async Task LoadDriverStatesAsync()
@@ -832,103 +1014,104 @@ public partial class MainWindow : Window
     {
         DriverListPanel.Children.Clear();
         _driverRows.Clear();
-        var mono = (FontFamily)FindResource("MonoFont");
-        var muted = (Brush)FindResource("Muted");
-        var blue = (Brush)FindResource("Blue");
-        var iconBrush = new SolidColorBrush(Color.FromRgb(0x1C, 0x2A, 0x4A));
-        var separatorBrush = new SolidColorBrush(Color.FromRgb(0x1E, 0x27, 0x3C));
         var page = App.Host!.Drivers.Describe(states, result);
+        var line = (Brush)FindResource("Line");
+        var fg = (Brush)FindResource("Fg");
+        var fg2 = (Brush)FindResource("Fg2");
+        var fg3 = (Brush)FindResource("Fg3");
 
         for (var index = 0; index < page.Items.Count; index++)
         {
             var item = page.Items[index];
-            var state = item.State;
-
-            var row = new Grid { Height = 36, ToolTip = state.Entry.Package };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
+            var row = new Grid { Height = 34, ToolTip = item.State.Entry.Package };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var icon = new Border
-            {
-                Width = 26, Height = 26, CornerRadius = new CornerRadius(7), Background = iconBrush, VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock
-                {
-                    Text = state.Entry.Short, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = blue,
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-                },
-            };
-            var name = new TextBlock { Text = state.Entry.Label, VerticalAlignment = VerticalAlignment.Center };
-            var version = new TextBlock { FontFamily = mono, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
+            var name = new TextBlock { Text = item.State.Entry.Label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+            var version = new TextBlock { Style = (Style)FindResource("Mono"), Margin = new Thickness(12, 0, 0, 0) };
+            version.Inlines.Add(new Run(item.LocalText) { Foreground = fg2 });
             if (item.OfferText is { } offer)
             {
-                version.Inlines.Add(new Run(item.LocalText));
-                version.Inlines.Add(new Run(" → "));
-                version.Inlines.Add(new Run(offer) { Foreground = (Brush)FindResource("Warn") });
-            }
-            else
-            {
-                version.Text = item.LocalText;
-                version.Foreground = muted;
+                version.Inlines.Add(new Run(" → ") { Foreground = fg3 });
+                version.Inlines.Add(new Run(offer) { Foreground = fg });
             }
 
-            // 状态位: 换成按钮或文字时只替换这个容器的内容
-            var slot = new Border { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 4, 0) };
-            FrameworkElement status;
+            // 状态栏: 换成按钮或文字时只替换这个容器的内容
+            var slot = new Border { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 12, 0) };
             if (item.Status == DriverItemStatus.UpdateAvailable && item.Update is { } update)
             {
-                var button = new Button { Content = "更新", Height = 26, Padding = new Thickness(12, 0, 12, 0), FontSize = 12, Tag = update };
+                var button = new Button { Content = "更新", Style = (Style)FindResource("GhostSmall"), Tag = update, HorizontalAlignment = HorizontalAlignment.Left };
                 button.Click += DriverUpdate_Click;
-                status = button;
+                slot.Child = button;
             }
             else
             {
-                var firmware = item.Status == DriverItemStatus.FirmwareUpdate;
-                status = new TextBlock
+                var dotStyle = (Style)FindResource(item.Status switch
                 {
-                    Text = item.StatusText ?? string.Empty, FontSize = firmware ? 12 : 12.5,
-                    Foreground = (Brush)FindResource(firmware ? "Warn" : item.Status == DriverItemStatus.UpToDate ? "Accent" : "Muted"),
-                    VerticalAlignment = VerticalAlignment.Center, ToolTip = item.StatusTip,
+                    DriverItemStatus.UpToDate => "DotOk",
+                    DriverItemStatus.FirmwareUpdate => "DotWarn",
+                    _ => "Dot",
+                });
+                var textStyle = (Style)FindResource(item.Status switch
+                {
+                    DriverItemStatus.FirmwareUpdate => "NoteWarn",
+                    DriverItemStatus.UpToDate => "Label",
+                    _ => "CardSide",
+                });
+                slot.Child = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    ToolTip = item.StatusTip,
+                    Children =
+                    {
+                        new Border { Style = dotStyle, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) },
+                        new TextBlock { Text = item.StatusText ?? string.Empty, Style = textStyle, Margin = new Thickness(0) },
+                    },
                 };
             }
-            slot.Child = status;
 
-            Grid.SetColumn(name, 1);
-            Grid.SetColumn(version, 2);
-            Grid.SetColumn(slot, 3);
-            row.Children.Add(icon);
+            Grid.SetColumn(version, 1);
+            Grid.SetColumn(slot, 2);
             row.Children.Add(name);
             row.Children.Add(version);
             row.Children.Add(slot);
             if (index < page.Items.Count - 1)
             {
-                var line = new Border { Height = 1, Background = separatorBrush, VerticalAlignment = VerticalAlignment.Bottom };
-                Grid.SetColumnSpan(line, 4);
-                row.Children.Add(line);
+                var separator = new Border { Height = 1, Background = line, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 12, 0) };
+                Grid.SetColumnSpan(separator, 3);
+                row.Children.Add(separator);
             }
             DriverListPanel.Children.Add(row);
-            _driverRows.Add(new DriverRow(state, version, slot));
+            _driverRows.Add(new DriverRow(item.State, version, slot));
         }
 
         // 没有查询结果时不动摘要: 列表里每一项已经写着“未检查”, 标题行保留“稍后自动检查”或“未检查”
         if (page.Summary is { } summary)
             DriverSummary.Text = summary;
-        DriverSummary.Foreground = (Brush)FindResource(page.UpdateCount > 0 ? "Warn" : "Muted");
-        DriverBadge.Visibility = page.BadgeText is null ? Visibility.Collapsed : Visibility.Visible;
-        if (page.BadgeText is { } badge)
-            DriverBadgeText.Text = badge;
+        DriverBadge.Visibility = page.UpdateCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        DriverBadgeText.Text = page.UpdateCount.ToString();
+        DriverBadge.ToolTip = page.BadgeText;
         if (page.Notice is { } notice)
             ShowDriverHint(notice);
         else
+        {
+            DriverDot.Visibility = Visibility.Collapsed;
             DriverHint.Visibility = Visibility.Collapsed;
+        }
     }
 
     /// <summary>驱动更新页底部的一句提示: 装完的结果、要重启、没法比较的项。</summary>
     private void ShowDriverHint(DriverNotice notice)
     {
-        DriverHint.Text = notice.Text;
-        DriverHint.Foreground = (Brush)FindResource(notice.Kind switch { DriverHintKind.Danger => "Danger", DriverHintKind.Warning => "Warn", _ => "Muted" });
+        var tone = notice.Kind switch
+        {
+            DriverHintKind.Danger => Tone.Danger,
+            DriverHintKind.Warning => Tone.Warn,
+            _ => Tone.Plain,
+        };
+        SetNote(DriverDot, DriverHint, notice.Text, tone);
+        DriverDot.Visibility = Visibility.Visible;
         DriverHint.Visibility = Visibility.Visible;
     }
 

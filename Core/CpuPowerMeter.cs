@@ -8,6 +8,7 @@ namespace HHelper.Core;
 /// <summary>
 /// CPU 封装功耗与功耗墙的读取, 经厂商的 OS2SOC 驱动完成。
 /// 设备接口只对 SYSTEM 与管理员开放, 非管理员进程无法使用本类。
+/// 驱动按需启动: 设备不在时这里会登记并启动它, 所以读功耗的进程要是管理员。
 /// </summary>
 public sealed class CpuPowerMeter : IDisposable
 {
@@ -22,6 +23,16 @@ public sealed class CpuPowerMeter : IDisposable
     /// 以下寄存器均已在 Meteor Lake 上确认可读, 新增前必须先确认存在。
     /// </summary>
     private const uint MsrRaplPowerUnit = 0x606;
+
+    private const int ErrorAccessDenied = 5, ErrorFileNotFound = 2, ErrorPathNotFound = 3;
+
+    /// <summary>驱动服务名。荣耀电脑管家登记的也是这个名字, 所以装着它时用的是它那一份驱动文件。</summary>
+    public const string DriverService = "OS2SOC";
+
+    private const string DriverFileName = "OS2SOC.sys";
+
+    /// <summary>随 H-Helper 带上的驱动文件, 与主程序在同一个目录。</summary>
+    public static string DriverFile => Path.Combine(AppContext.BaseDirectory, DriverFileName);
 
     private readonly SafeFileHandle _device;
     private bool _disposed;
@@ -52,15 +63,31 @@ public sealed class CpuPowerMeter : IDisposable
     /// <summary>最近一次打开失败的原因, 成功时为 null。调用方据此说明 CPU 封装功耗为什么读不到。</summary>
     public static string? OpenFailure { get; private set; }
 
-    /// <summary>非管理员或驱动未安装时返回 null。</summary>
+    /// <summary>最近一次打开时为了让驱动就位做过的事; 设备本来就在时为 null。</summary>
+    public static string? LoadNote { get; private set; }
+
+    /// <summary>非管理员或驱动加载不了时返回 null。</summary>
     public static CpuPowerMeter? TryOpen()
     {
-        var device = CreateFileW(DevicePath, 0xC0000000, 0, IntPtr.Zero, 3, 0, IntPtr.Zero);
-        var error = device.IsInvalid ? Marshal.GetLastWin32Error() : 0;
-        if (device.IsInvalid)
+        OpenFailure = null;
+        LoadNote = null;
+        var device = OpenDevice(1);
+        // 设备对象要等驱动加载之后才有, 报的是找不到文件或路径
+        if (device.IsInvalid && Marshal.GetLastWin32Error() is ErrorFileNotFound or ErrorPathNotFound)
         {
             device.Dispose();
-            OpenFailure = error == 5
+            if (LoadDriver() is { } failure)
+            {
+                OpenFailure = failure;
+                return null;
+            }
+            device = OpenDevice(5);
+        }
+        if (device.IsInvalid)
+        {
+            var error = Marshal.GetLastWin32Error();
+            device.Dispose();
+            OpenFailure = error == ErrorAccessDenied
                 ? "OS2SOC 驱动设备拒绝访问: 它可能已被别的程序占用(例如另一个开着的 H-Helper 窗口)"
                 : $"无法打开 OS2SOC 驱动设备: {new Win32Exception(error).Message}";
             return null;
@@ -69,7 +96,6 @@ public sealed class CpuPowerMeter : IDisposable
         try
         {
             meter.Request(IoctlGetCpuPower, null, 8);
-            OpenFailure = null;
             return meter;
         }
         catch (IOException e)
@@ -77,6 +103,57 @@ public sealed class CpuPowerMeter : IDisposable
             meter.Dispose();
             OpenFailure = $"OS2SOC 驱动没有响应: {e.Message}";
             return null;
+        }
+    }
+
+    /// <summary>驱动刚启动时设备对象未必马上就有, 所以给几次机会。</summary>
+    private static SafeFileHandle OpenDevice(int attempts)
+    {
+        SafeFileHandle device;
+        for (var attempt = 1; ; attempt++)
+        {
+            device = CreateFileW(DevicePath, 0xC0000000, 0, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (!device.IsInvalid || attempt >= attempts)
+                return device;
+            device.Dispose();
+            Thread.Sleep(100);
+        }
+    }
+
+    /// <summary>
+    /// 让驱动就位: 没登记就登记, 登记的文件已经不在(荣耀电脑管家卸载之后)就改用 H-Helper 带的那份, 没启动就启动。
+    /// 返回 null 表示已就位, 否则是做不到的原因。
+    /// </summary>
+    private static string? LoadDriver()
+    {
+        try
+        {
+            var own = DriverFile;
+            var registered = KernelDriver.ImageFile(DriverService);
+            var file = registered is not null && File.Exists(registered) ? registered : own;
+            var done = new List<string>();
+            if (file == own)
+            {
+                if (!File.Exists(own))
+                    return $"没法自己加载 OS2SOC 驱动, H-Helper 目录里没有 {DriverFileName} (重新运行 H-Helper 的安装包; 用免安装版时把荣耀电脑管家的 {DriverFileName} 复制到 {AppContext.BaseDirectory})";
+                // 接下来要以管理员身份把这个文件装进内核, 先确认它是荣耀签发的原文件
+                var signature = Authenticode.Verify(own);
+                if (!signature.SignedBy(Authenticode.Honor))
+                    return $"没法自己加载 OS2SOC 驱动, H-Helper 目录里的 {DriverFileName} 不是荣耀签发的驱动文件 ({signature.Error ?? "签名者不是荣耀"}; 重新运行 H-Helper 的安装包)";
+                KernelDriver.Register(DriverService, own);
+                done.Add(registered is null ? "已登记驱动服务" : "驱动服务原来指向的文件已不在, 已改为 H-Helper 带的那份");
+            }
+            if (!KernelDriver.IsRunning(DriverService))
+            {
+                KernelDriver.Start(DriverService);
+                done.Add("已启动");
+            }
+            LoadNote = done.Count == 0 ? null : $"CPU 封装功耗: {string.Join(", ", done)} {DriverService}, 驱动文件 {file}";
+            return null;
+        }
+        catch (Exception e)
+        {
+            return $"没法自己加载 OS2SOC 驱动: {e.Message}";
         }
     }
 

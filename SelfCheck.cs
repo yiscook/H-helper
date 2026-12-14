@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using HHelper.Config;
@@ -9,7 +10,7 @@ namespace HHelper;
 
 /// <summary>
 /// 命令行自检: 读取全部硬件状态, 并在演练模式下把四个性能档位、自定义风扇的五档、三种显卡模式、充电上限各走一遍操作流程。
-/// 全程不写任何硬件与系统设置, 结果写入文本文件。
+/// 全程不写任何硬件与系统设置, 结果写入文本文件; 唯一的例外是读 CPU 封装功耗: OS2SOC 驱动没加载时会登记并启动它。
 /// </summary>
 public static class SelfCheck
 {
@@ -71,6 +72,16 @@ public static class SelfCheck
         {
             return fallback;
         }
+    }
+
+    private static string DescribeDriver()
+    {
+        var file = KernelDriver.ImageFile(CpuPowerMeter.DriverService);
+        if (file is null)
+            return "驱动服务没有登记";
+        // 登记这个文件的可能是荣耀电脑管家, 也可能是 H-Helper 的另一份拷贝, 只凭路径分不出是谁
+        var source = string.Equals(file, CpuPowerMeter.DriverFile, StringComparison.OrdinalIgnoreCase) ? "本目录的" : "程序目录之外的";
+        return $"驱动文件: {file}   版本 {FileVersionInfo.GetVersionInfo(file).FileVersion}   {source}";
     }
 
     private static string Describe(OpResult result) => result.Outcome switch
@@ -237,7 +248,7 @@ public static class SelfCheck
                 return signature.Valid ? "签名校验: 没有签名的文件被判为有效, 不对" : $"签名校验: 可用 (没有签名的文件被拒绝: {signature.Error})";
             }));
 
-            Section("CPU 封装功耗 (OS2SOC, 需管理员)");
+            Section("CPU 封装功耗 (OS2SOC, 需管理员; 驱动没加载时会登记并启动它)");
             var meter = CpuPowerMeter.TryOpen();
             if (meter is null)
             {
@@ -247,6 +258,9 @@ public static class SelfCheck
             {
                 using (meter)
                 {
+                    if (CpuPowerMeter.LoadNote is { } loadNote)
+                        Line(loadNote);
+                    Line(Guard(DescribeDriver));
                     var limits = Guard(() => meter.ReadPowerLimits().ToString());
                     Line($"PL1/PL2: {limits}");
                     var samples = new List<double>();

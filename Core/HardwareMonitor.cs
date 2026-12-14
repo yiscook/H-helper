@@ -117,6 +117,8 @@ public sealed class HardwareMonitor : IDisposable
             _cpuMeter = CpuPowerMeter.TryOpen();
             if (_cpuMeter is null)
                 _startupNotes.Add($"{CpuPowerMeter.OpenFailure}; CPU 封装功耗不可用");
+            else if (CpuPowerMeter.LoadNote is { } loadNote)
+                _startupNotes.Add(loadNote);
         }
     }
 

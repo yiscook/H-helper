@@ -84,7 +84,7 @@
     <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="8" />
-    <Setter Property="Padding" Value="16" />
+    <Setter Property="Padding" Value="14,16" />
   </Style>
 
   <Style x:Key="Chip" TargetType="Border">
@@ -197,7 +197,7 @@
   <!-- ───────── 页签 ───────── -->
   <Style x:Key="Tab" TargetType="ToggleButton">
     <Setter Property="Height" Value="52" />
-    <Setter Property="Padding" Value="12,0" />
+    <Setter Property="Padding" Value="10,0" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource Fg2}" />
     <Setter Property="FontSize" Value="13" />
@@ -208,7 +208,7 @@
         <ControlTemplate TargetType="ToggleButton">
           <Grid Background="Transparent">
             <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Left" VerticalAlignment="Center" />
-            <Border x:Name="Mark" Height="2" VerticalAlignment="Bottom" Background="{DynamicResource Accent}" Visibility="Collapsed" />
+            <Border x:Name="Mark" Height="2" Margin="10,0" VerticalAlignment="Bottom" Background="{DynamicResource Accent}" Visibility="Collapsed" />
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
@@ -270,7 +270,7 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ui:TierCard">
-          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="6" Padding="14,10">
+          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="6" Padding="14,8">
             <StackPanel HorizontalAlignment="Left" VerticalAlignment="Center">
               <TextBlock x:Name="Name" Text="{TemplateBinding Content}" FontSize="15" FontWeight="SemiBold" Foreground="{TemplateBinding Foreground}" />
               <TextBlock x:Name="Desc" Text="{TemplateBinding Description}" FontSize="12" Foreground="{DynamicResource Fg2}" Margin="0,2,0,0" />

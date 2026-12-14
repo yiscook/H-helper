@@ -407,7 +407,7 @@ public partial class MainWindow : Window
 
         // ── 屏幕刷新率 ──
         if (_refreshFailure is null)
-            SetNote(RefreshDot, PanelText, $"内屏 {s.RefreshHz} Hz · 由 {s.InternalPanelText} 输出。锁屏期间系统不接受变更，解锁后再点。", Tone.Plain);
+            SetNote(RefreshDot, PanelText, $"内屏 {s.RefreshHz} Hz · 由 {s.InternalPanelText} 输出", Tone.Plain);
 
         // ── 4060 限制 ──
         var adjustable = s.Nvidia is { PowerLimitAdjustable: true };
@@ -1032,10 +1032,10 @@ public partial class MainWindow : Window
             var row = new Grid { Height = 34, ToolTip = item.State.Entry.Package };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
 
-            var name = new TextBlock { Text = item.State.Entry.Label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
-            var version = new TextBlock { Style = (Style)FindResource("Mono"), Margin = new Thickness(12, 0, 0, 0) };
+            var name = new TextBlock { Text = item.State.Entry.Label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            var version = new TextBlock { Style = (Style)FindResource("Mono"), Margin = new Thickness(8, 0, 0, 0) };
             version.Inlines.Add(new Run(item.LocalText) { Foreground = fg2 });
             if (item.OfferText is { } offer)
             {
@@ -1044,7 +1044,7 @@ public partial class MainWindow : Window
             }
 
             // 状态栏: 换成按钮或文字时只替换这个容器的内容
-            var slot = new Border { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 12, 0) };
+            var slot = new Border { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) };
             if (item.Status == DriverItemStatus.UpdateAvailable && item.Update is { } update)
             {
                 var button = new Button { Content = "更新", Style = (Style)FindResource("GhostSmall"), Tag = update, HorizontalAlignment = HorizontalAlignment.Left };
@@ -1084,7 +1084,7 @@ public partial class MainWindow : Window
             row.Children.Add(slot);
             if (index < page.Items.Count - 1)
             {
-                var separator = new Border { Height = 1, Background = line, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 12, 0) };
+                var separator = new Border { Height = 1, Background = line, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(8, 0, 8, 0) };
                 Grid.SetColumnSpan(separator, 3);
                 row.Children.Add(separator);
             }

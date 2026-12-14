@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:core="clr-namespace:HHelper.Core"
         xmlns:ui="clr-namespace:HHelper.UI"
-        Title="H-Helper" Width="1040" Height="600"
+        Title="H-Helper" Width="640" Height="900"
         WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent"
         ShowInTaskbar="True" WindowStartupLocation="Manual"
         Closing="Window_Closing">
@@ -11,14 +11,14 @@
     <Grid>
       <Grid.RowDefinitions>
         <RowDefinition Height="52" />
-        <RowDefinition Height="46" />
+        <RowDefinition Height="80" />
         <RowDefinition Height="*" />
       </Grid.RowDefinitions>
 
-      <!-- 标题栏: 标志、页签、状态与窗口按钮 -->
+      <!-- 标题栏: 标志、页签、权限与窗口按钮 -->
       <Border Grid.Row="0" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1"
               MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
-        <Grid Margin="18,0,10,0">
+        <Grid Margin="16,0,8,0">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
@@ -29,9 +29,9 @@
               <Path Data="M7.2,6.2 L7.2,15.8 M14.8,6.2 L14.8,15.8 M7.2,13.4 L14.8,8.6" Stroke="{DynamicResource AccentFg}" StrokeThickness="2.1"
                     StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
             </Border>
-            <TextBlock Text="H-Helper" FontSize="14" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center" />
+            <TextBlock Text="H-Helper" FontSize="14" FontWeight="SemiBold" Margin="8,0,0,0" VerticalAlignment="Center" />
           </StackPanel>
-          <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="12,0,0,0">
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="4,0,0,0">
             <ToggleButton x:Name="PerformanceTab" Style="{StaticResource Tab}" IsChecked="True" Click="Tab_Click" Tag="performance">
               <TextBlock Text="性能" />
             </ToggleButton>
@@ -48,11 +48,10 @@
             </ToggleButton>
           </StackPanel>
           <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-            <Border Style="{StaticResource Chip}"><TextBlock x:Name="FirmwareText" Style="{StaticResource ChipMono}" Text="BIOS --" /></Border>
             <Border Style="{StaticResource Chip}"><TextBlock x:Name="PrivilegeText" Style="{StaticResource ChipText}" Text="标准权限" /></Border>
             <Border x:Name="ManagerBadge" Style="{StaticResource ChipWarn}" Visibility="Collapsed"
                     ToolTip="荣耀电脑管家的性能服务正在运行。它会在电源事件后重新下发自己的一套电源设置, 覆盖本工具下发的档位。请在任务管理器中结束 HnPerfPowerNexus.exe 与 HnPerformanceCenter.exe, 或与本工具二选一使用。">
-              <TextBlock x:Name="ManagerText" Style="{StaticResource ChipText}" Foreground="{DynamicResource Warn}" Text="管家性能服务运行中" />
+              <TextBlock x:Name="ManagerText" Style="{StaticResource ChipText}" Foreground="{DynamicResource Warn}" Text="管家运行中" />
             </Border>
             <Button Style="{StaticResource IconButton}" Click="Minimize_Click" ToolTip="收起到托盘" Margin="6,0,0,0">
               <Path Data="M3,8 L13,8" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
@@ -64,57 +63,62 @@
         </Grid>
       </Border>
 
-      <!-- 状态条: 四个页签共用 -->
-      <Border Grid.Row="1" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="8,0">
+      <!-- 状态条: 2 x 2, 三个页签共用 -->
+      <Border Grid.Row="1" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
         <Grid>
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="*" />
           </Grid.ColumnDefinitions>
-          <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="14,0">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="40" />
+            <RowDefinition Height="40" />
+          </Grid.RowDefinitions>
+          <StackPanel Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Margin="16,0">
             <TextBlock Text="处理器" Style="{StaticResource TeleLabel}" />
             <TextBlock x:Name="CpuTele" Style="{StaticResource TeleValue}" Text="--" />
           </StackPanel>
-          <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="14,0">
-            <TextBlock Text="独立显卡 4060" Style="{StaticResource TeleLabel}" />
-            <TextBlock x:Name="GpuTele" Style="{StaticResource TeleValue}" Text="--" />
-          </StackPanel>
-          <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="14,0">
-            <TextBlock Text="电池" Style="{StaticResource TeleLabel}" />
-            <TextBlock x:Name="BatteryTele" Style="{StaticResource TeleValue}" Text="--" />
-          </StackPanel>
-          <StackPanel Grid.Column="3" VerticalAlignment="Center" Margin="14,0">
-            <TextBlock Text="机器状态" Style="{StaticResource TeleLabel}" />
-            <TextBlock x:Name="StateTele" Style="{StaticResource TeleValue}" Text="--" />
-          </StackPanel>
+          <Border Grid.Row="0" Grid.Column="1" BorderBrush="{DynamicResource Line}" BorderThickness="1,0,0,0">
+            <StackPanel VerticalAlignment="Center" Margin="16,0">
+              <TextBlock Text="独立显卡 4060" Style="{StaticResource TeleLabel}" />
+              <TextBlock x:Name="GpuTele" Style="{StaticResource TeleValue}" Text="--" />
+            </StackPanel>
+          </Border>
+          <Border Grid.Row="1" Grid.Column="0" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
+            <StackPanel VerticalAlignment="Center" Margin="16,0">
+              <TextBlock Text="电池" Style="{StaticResource TeleLabel}" />
+              <TextBlock x:Name="BatteryTele" Style="{StaticResource TeleValue}" Text="--" />
+            </StackPanel>
+          </Border>
+          <Border Grid.Row="1" Grid.Column="1" BorderBrush="{DynamicResource Line}" BorderThickness="1,1,0,0">
+            <StackPanel VerticalAlignment="Center" Margin="16,0">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="机器状态" Style="{StaticResource TeleLabel}" />
+                <TextBlock x:Name="FirmwareText" Style="{StaticResource TeleLabel}" Margin="8,0,0,0" FontFamily="{DynamicResource MonoFont}" Text="BIOS --" />
+              </StackPanel>
+              <TextBlock x:Name="StateTele" Style="{StaticResource TeleValue}" Text="--" />
+            </StackPanel>
+          </Border>
         </Grid>
       </Border>
 
       <!-- ══════════ 性能页 ══════════ -->
-      <Grid x:Name="PerformancePage" Grid.Row="2" Margin="20,16,20,20">
-        <Grid.RowDefinitions>
-          <RowDefinition Height="1.2*" />
-          <RowDefinition Height="12" />
-          <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
-
-        <Grid>
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="7*" />
-            <ColumnDefinition Width="12" />
-            <ColumnDefinition Width="5*" />
-          </Grid.ColumnDefinitions>
+      <ScrollViewer x:Name="PerformancePage" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <Grid Margin="16,10,16,10">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="12" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="12" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="12" />
+            <RowDefinition Height="Auto" />
+          </Grid.RowDefinitions>
 
           <!-- 性能档位 -->
           <Border Style="{StaticResource Card}">
-            <Grid>
-              <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-              </Grid.RowDefinitions>
-              <Grid Margin="0,0,0,12">
+            <StackPanel>
+              <Grid Margin="0,0,0,10">
                 <TextBlock Text="性能档位" Style="{StaticResource CardTitle}" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                   <Button Content="自定义…" Style="{StaticResource GhostSmall}" Click="CustomTier_Click" />
@@ -122,106 +126,100 @@
                           ToolTip="切回固件的智能模式并解除独显锁频; 处理器电源设置、电源滑块与档位里的风扇表保持不变, 手动选的风扇档位交还给固件的默认表" />
                 </StackPanel>
               </Grid>
-              <UniformGrid x:Name="TierPanel" Grid.Row="1" Columns="4">
-                <ui:TierCard Content="静音" Description="智能 · 最佳能效" Tag="Quiet" Click="Tier_Click" Margin="0,0,6,0"
+              <UniformGrid x:Name="TierPanel" Columns="2">
+                <ui:TierCard Content="静音" Description="智能 · 最佳能效" Tag="Quiet" Click="Tier_Click" Margin="0,0,6,6"
                              ToolTip="固件智能模式 + 最省电的处理器设置。固件没有单独的静音模式, 屏幕提示与均衡档相同" />
-                <ui:TierCard Content="均衡" Description="智能 · 平衡" Tag="Balanced" Click="Tier_Click" Margin="6,0"
+                <ui:TierCard Content="均衡" Description="智能 · 平衡" Tag="Balanced" Click="Tier_Click" Margin="6,0,0,6"
                              ToolTip="固件智能模式, 功耗由固件按负载调度。屏幕提示: 切换至智能模式" />
-                <ui:TierCard Content="性能" Description="高能 · 最佳性能" Tag="Performance" Click="Tier_Click" Margin="6,0"
+                <ui:TierCard Content="性能" Description="高能 · 最佳性能" Tag="Performance" Click="Tier_Click" Margin="0,6,6,0"
                              ToolTip="固件高能模式, 全核可睿频。屏幕提示: 切换至高能模式" />
-                <ui:TierCard Content="Turbo" Description="HUNTER · 接电源" Tag="Turbo" Click="Tier_Click" Margin="6,0,0,0"
+                <ui:TierCard Content="Turbo" Description="HUNTER · 接电源" Tag="Turbo" Click="Tier_Click" Margin="6,6,0,0"
                              ToolTip="固件 HUNTER 模式, 整机与显卡的功耗预算最高, 需要接适配器。屏幕提示: HUNTER 模式已开启" />
               </UniformGrid>
-            </Grid>
+            </StackPanel>
           </Border>
 
           <!-- 显卡模式 -->
-          <Border Grid.Column="2" Style="{StaticResource Card}">
-            <Grid>
-              <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-              </Grid.RowDefinitions>
-              <Grid Margin="0,0,0,12">
+          <Border Grid.Row="2" Style="{StaticResource Card}">
+            <StackPanel>
+              <Grid Margin="0,0,0,10">
                 <TextBlock Text="显卡模式" Style="{StaticResource CardTitle}" />
                 <TextBlock x:Name="GpuModeText" Style="{StaticResource CardSide}" HorizontalAlignment="Right" />
               </Grid>
-              <Grid x:Name="ModePanel" Grid.Row="1">
+              <Grid x:Name="ModePanel">
                 <Grid.RowDefinitions>
-                  <RowDefinition Height="*" />
+                  <RowDefinition Height="Auto" />
                   <RowDefinition Height="6" />
-                  <RowDefinition Height="*" />
+                  <RowDefinition Height="Auto" />
                   <RowDefinition Height="6" />
-                  <RowDefinition Height="*" />
+                  <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <ui:ModeRow Content="集显" Description="弹出独显 · 最省电" Tag="Eco" Click="GpuMode_Click"
+                <ui:ModeRow Content="集显" Description="弹出独显 · 最省电" Tag="Eco" Click="GpuMode_Click" MinHeight="40"
                             ToolTip="内屏走核显并弹出独显, 最省电。需要独显时点「混合」, 接入一般只需几秒" />
-                <ui:ModeRow Grid.Row="2" Content="混合" Description="内屏走核显 · 独显可用" Tag="Hybrid" Click="GpuMode_Click"
+                <ui:ModeRow Grid.Row="2" Content="混合" Description="内屏走核显 · 独显可用" Tag="Hybrid" Click="GpuMode_Click" MinHeight="40"
                             ToolTip="内屏走核显, 独显保持可用: 独显随时可被调用, 桌面合成不占独显" />
-                <ui:ModeRow Grid.Row="4" Content="独显直出" Description="内屏走独显 · 延迟最低" Tag="DgpuDirect" Click="GpuMode_Click"
+                <ui:ModeRow Grid.Row="4" Content="独显直出" Description="内屏走独显 · 延迟最低" Tag="DgpuDirect" Click="GpuMode_Click" MinHeight="40"
                             ToolTip="内屏由独显输出, 延迟最低。切换由 NVIDIA 驱动完成, 屏幕会黑 1~2 秒、约需 5~10 秒 (独显不在位时再加约 5 秒); 本机没有可用的驱动设置接口时改为操作 NVIDIA App 的界面" />
               </Grid>
-            </Grid>
-          </Border>
-        </Grid>
-
-        <Grid Grid.Row="2">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="4*" />
-            <ColumnDefinition Width="12" />
-            <ColumnDefinition Width="3*" />
-            <ColumnDefinition Width="12" />
-            <ColumnDefinition Width="5*" />
-          </Grid.ColumnDefinitions>
-
-          <!-- 自定义风扇 -->
-          <Border Style="{StaticResource Card}">
-            <StackPanel>
-              <Grid Margin="0,0,0,12">
-                <TextBlock Text="自定义风扇" Style="{StaticResource CardTitle}" />
-                <TextBlock Text="HUNTER 下生效" Style="{StaticResource CardSide}" HorizontalAlignment="Right" />
-              </Grid>
-              <Border Style="{StaticResource SegmentHost}">
-                <UniformGrid x:Name="FanLevelPanel" Columns="6">
-                  <ToggleButton Style="{StaticResource Segment}" Content="自动" Tag="Fan:Auto" Click="FanAuto_Click"
-                                ToolTip="不手动指定风扇表: HUNTER 模式下用档位里的风扇表, 档位没有指定时保持固件当前的表" />
-                  <ToggleButton Style="{StaticResource Segment}" Content="1" Tag="Fan:Silent" Click="FanLevel_Click" ToolTip="HUNTER 模式下选用最安静的一张智能风扇曲线表" />
-                  <ToggleButton Style="{StaticResource Segment}" Content="2" Tag="Fan:Quiet" Click="FanLevel_Click" />
-                  <ToggleButton Style="{StaticResource Segment}" Content="3" Tag="Fan:Balanced" Click="FanLevel_Click" />
-                  <ToggleButton Style="{StaticResource Segment}" Content="4" Tag="Fan:Performance" Click="FanLevel_Click" />
-                  <ToggleButton Style="{StaticResource Segment}" Content="5" Tag="Fan:Full" Click="FanLevel_Click" ToolTip="高转速、高性能。与不手动指定时荣耀电脑管家下发的表相同" />
-                </UniformGrid>
-              </Border>
-              <Grid Margin="2,6,2,0">
-                <TextBlock Text="最静" FontSize="12" Foreground="{DynamicResource Fg3}" HorizontalAlignment="Left" />
-                <TextBlock Text="全速" FontSize="12" Foreground="{DynamicResource Fg3}" HorizontalAlignment="Right" />
-              </Grid>
-              <TextBlock x:Name="FanHint" Style="{StaticResource Note}" Margin="0,12,0,0" />
             </StackPanel>
           </Border>
 
-          <!-- 屏幕刷新率 -->
-          <Border Grid.Column="2" Style="{StaticResource Card}">
-            <StackPanel>
-              <TextBlock Text="屏幕刷新率" Style="{StaticResource CardTitle}" Margin="0,0,0,12" />
-              <Border Style="{StaticResource SegmentHost}">
-                <UniformGrid x:Name="RefreshPanel" Columns="3" />
-              </Border>
-              <Grid Margin="0,12,0,0">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="Auto" />
-                  <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <Border x:Name="RefreshDot" Style="{StaticResource Dot}" />
-                <TextBlock Grid.Column="1" x:Name="PanelText" Style="{StaticResource Note}" Margin="0" />
-              </Grid>
-            </StackPanel>
-          </Border>
+          <Grid Grid.Row="4">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="7*" />
+              <ColumnDefinition Width="12" />
+              <ColumnDefinition Width="5*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 自定义风扇 -->
+            <Border Style="{StaticResource Card}">
+              <StackPanel>
+                <Grid Margin="0,0,0,10">
+                  <TextBlock Text="自定义风扇" Style="{StaticResource CardTitle}" />
+                  <TextBlock Text="HUNTER 下生效" Style="{StaticResource CardSide}" HorizontalAlignment="Right" />
+                </Grid>
+                <Border Style="{StaticResource SegmentHost}">
+                  <UniformGrid x:Name="FanLevelPanel" Columns="6">
+                    <ToggleButton Style="{StaticResource Segment}" Content="自动" Tag="Fan:Auto" Click="FanAuto_Click"
+                                  ToolTip="不手动指定风扇表: HUNTER 模式下用档位里的风扇表, 档位没有指定时保持固件当前的表" />
+                    <ToggleButton Style="{StaticResource Segment}" Content="1" Tag="Fan:Silent" Click="FanLevel_Click" ToolTip="HUNTER 模式下选用最安静的一张智能风扇曲线表" />
+                    <ToggleButton Style="{StaticResource Segment}" Content="2" Tag="Fan:Quiet" Click="FanLevel_Click" />
+                    <ToggleButton Style="{StaticResource Segment}" Content="3" Tag="Fan:Balanced" Click="FanLevel_Click" />
+                    <ToggleButton Style="{StaticResource Segment}" Content="4" Tag="Fan:Performance" Click="FanLevel_Click" />
+                    <ToggleButton Style="{StaticResource Segment}" Content="5" Tag="Fan:Full" Click="FanLevel_Click" ToolTip="高转速、高性能。与不手动指定时荣耀电脑管家下发的表相同" />
+                  </UniformGrid>
+                </Border>
+                <Grid Margin="2,6,2,0">
+                  <TextBlock Text="最静" FontSize="12" Foreground="{DynamicResource Fg3}" HorizontalAlignment="Left" />
+                  <TextBlock Text="全速" FontSize="12" Foreground="{DynamicResource Fg3}" HorizontalAlignment="Right" />
+                </Grid>
+                <TextBlock x:Name="FanHint" Style="{StaticResource Note}" Margin="0,10,0,0" />
+              </StackPanel>
+            </Border>
+
+            <!-- 屏幕刷新率 -->
+            <Border Grid.Column="2" Style="{StaticResource Card}">
+              <StackPanel>
+                <TextBlock Text="屏幕刷新率" Style="{StaticResource CardTitle}" Margin="0,0,0,10" />
+                <Border Style="{StaticResource SegmentHost}">
+                  <UniformGrid x:Name="RefreshPanel" Columns="3" />
+                </Border>
+                <Grid Margin="0,10,0,0">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                  </Grid.ColumnDefinitions>
+                  <Border x:Name="RefreshDot" Style="{StaticResource Dot}" />
+                  <TextBlock Grid.Column="1" x:Name="PanelText" Style="{StaticResource Note}" Margin="0" />
+                </Grid>
+              </StackPanel>
+            </Border>
+          </Grid>
 
           <!-- 4060 限制 -->
-          <Border Grid.Column="4" Style="{StaticResource Card}">
+          <Border Grid.Row="6" Style="{StaticResource Card}">
             <StackPanel>
-              <Grid Margin="0,0,0,12">
+              <Grid Margin="0,0,0,10">
                 <TextBlock Text="4060 限制" Style="{StaticResource CardTitle}" />
                 <Button Content="恢复默认" Style="{StaticResource GhostSmall}" Click="ResetGpu_Click" HorizontalAlignment="Right" />
               </Grid>
@@ -259,10 +257,10 @@
             </StackPanel>
           </Border>
         </Grid>
-      </Grid>
+      </ScrollViewer>
 
       <!-- ══════════ 驱动更新页 ══════════ -->
-      <Grid x:Name="DriverPage" Grid.Row="2" Visibility="Collapsed" Margin="20,16,20,20">
+      <Grid x:Name="DriverPage" Grid.Row="2" Visibility="Collapsed" Margin="16,16,16,20">
         <Border Style="{StaticResource Card}">
           <Grid>
             <Grid.RowDefinitions>
@@ -271,14 +269,14 @@
               <RowDefinition Height="*" />
               <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <Grid Margin="0,0,0,12">
+            <Grid Margin="0,0,0,10">
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBlock Text="驱动更新" Style="{StaticResource CardTitle}" />
                 <TextBlock x:Name="DriverSummary" Style="{StaticResource CardSide}" Margin="10,0,0,0" Text="未检查" />
               </StackPanel>
               <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <TextBlock Text="启动后检查" Style="{StaticResource CardSide}" />
-                <CheckBox x:Name="DriverAutoCheck" Style="{StaticResource Switch}" Margin="8,0,12,0"
+                <CheckBox x:Name="DriverAutoCheck" Style="{StaticResource Switch}" Margin="8,0,10,0"
                           Checked="DriverAutoCheck_Changed" Unchecked="DriverAutoCheck_Changed"
                           ToolTip="面板启动后自动查一次驱动更新。请求里带设备序列号, 不想自动查就取消" />
                 <Button x:Name="DriverCheckButton" Content="检查更新" Style="{StaticResource PrimaryButton}" Click="DriverCheck_Click" />
@@ -289,42 +287,31 @@
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="1.1*" />
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="190" />
+                <ColumnDefinition Width="150" />
               </Grid.ColumnDefinitions>
-              <TextBlock Text="名称" FontSize="12" Foreground="{DynamicResource Fg3}" Margin="12,0,0,0" />
-              <TextBlock Grid.Column="1" Text="版本" FontSize="12" Foreground="{DynamicResource Fg3}" Margin="12,0,0,0" />
-              <TextBlock Grid.Column="2" Text="状态" FontSize="12" Foreground="{DynamicResource Fg3}" Margin="12,0,0,0" />
+              <TextBlock Text="名称" FontSize="12" Foreground="{DynamicResource Fg3}" Margin="8,0,0,0" />
+              <TextBlock Grid.Column="1" Text="版本" FontSize="12" Foreground="{DynamicResource Fg3}" Margin="8,0,0,0" />
+              <TextBlock Grid.Column="2" Text="状态" FontSize="12" Foreground="{DynamicResource Fg3}" Margin="8,0,0,0" />
             </Grid>
             <Border Grid.Row="1" Height="1" VerticalAlignment="Bottom" Background="{DynamicResource Line}" Margin="0,0,8,0" />
             <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <StackPanel x:Name="DriverListPanel" />
             </ScrollViewer>
-            <Grid Grid.Row="3" Margin="0,12,0,0">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="Auto" />
-                  <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <Border x:Name="DriverDot" Style="{StaticResource Dot}" Visibility="Collapsed" />
-                <TextBlock Grid.Column="1" x:Name="DriverHint" Style="{StaticResource Note}" Margin="0" Visibility="Collapsed" />
-              </Grid>
+            <Grid Grid.Row="3" Margin="0,10,0,0">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <Border x:Name="DriverDot" Style="{StaticResource Dot}" Visibility="Collapsed" />
+              <TextBlock Grid.Column="1" x:Name="DriverHint" Style="{StaticResource Note}" Margin="0" Visibility="Collapsed" />
+            </Grid>
           </Grid>
         </Border>
       </Grid>
 
       <!-- ══════════ 设置页 ══════════ -->
-      <Grid x:Name="SettingsPage" Grid.Row="2" Visibility="Collapsed" Margin="20,16,20,20">
-        <Grid.RowDefinitions>
-          <RowDefinition Height="*" />
-          <RowDefinition Height="12" />
-          <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
-
-        <Grid>
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="12" />
-            <ColumnDefinition Width="*" />
-          </Grid.ColumnDefinitions>
+      <ScrollViewer x:Name="SettingsPage" Grid.Row="2" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="16,10,16,10">
 
           <!-- 启动与窗口 -->
           <Border Style="{StaticResource Card}">
@@ -346,7 +333,7 @@
           </Border>
 
           <!-- 性能档位 -->
-          <Border Grid.Column="2" Style="{StaticResource Card}">
+          <Border Style="{StaticResource Card}" Margin="0,12,0,0">
             <StackPanel>
               <TextBlock Text="性能档位" Style="{StaticResource CardTitle}" Margin="0,0,0,4" />
               <Border Style="{StaticResource OptRow}">
@@ -369,17 +356,9 @@
               </Border>
             </StackPanel>
           </Border>
-        </Grid>
-
-        <Grid Grid.Row="2">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="12" />
-            <ColumnDefinition Width="*" />
-          </Grid.ColumnDefinitions>
 
           <!-- 显示与充电 -->
-          <Border Style="{StaticResource Card}">
+          <Border Style="{StaticResource Card}" Margin="0,12,0,0">
             <StackPanel>
               <TextBlock Text="显示与充电" Style="{StaticResource CardTitle}" Margin="0,0,0,4" />
               <Border Style="{StaticResource OptRow}">
@@ -426,7 +405,7 @@
           </Border>
 
           <!-- 外观与权限 -->
-          <Border Grid.Column="2" Style="{StaticResource Card}">
+          <Border Style="{StaticResource Card}" Margin="0,12,0,0">
             <StackPanel>
               <TextBlock Text="外观与权限" Style="{StaticResource CardTitle}" Margin="0,0,0,4" />
               <Border Style="{StaticResource OptRow}">
@@ -464,8 +443,9 @@
               </Border>
             </StackPanel>
           </Border>
-        </Grid>
-      </Grid>
+
+        </StackPanel>
+      </ScrollViewer>
 
     </Grid>
   </Border>

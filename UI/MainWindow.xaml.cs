@@ -182,8 +182,6 @@ public partial class MainWindow : Window
     /// <summary>后端的一条消息到了界面线程: 记进日志; 显卡切换的进度同时留给显卡模式卡片显示。</summary>
     private void OnBackendEvent(OpEvent message)
     {
-        if (message.Kind == OpEventKind.Progress)
-            _gpuProgress = message.Text;
         var mark = message.Step switch
         {
             StepState.DryRun => "演练",
@@ -383,24 +381,9 @@ public partial class MainWindow : Window
 
         // ── 显卡模式 ──
         var detected = GpuModeService.Detect(s);
-        if (App.Host!.GpuModes.SwitchingTo is { } target)
-        {
-            GpuModeText.Text = $"切换中：正在切到{GpuSwitchPlan.Name(target)}";
-            if (_gpuFailure is null)
-                SetNote(GpuDot, GpuHint, _gpuProgress ?? "正在切换…", Tone.Plain);
-        }
-        else
-        {
-            GpuModeText.Text = $"当前：{(detected is { } mode ? GpuSwitchPlan.Name(mode) : "切换中或未知")}";
-            if (_gpuFailure is null)
-                SetNote(GpuDot, GpuHint, detected switch
-                {
-                    GpuMode.Hybrid => "独显保持可用，内屏由核显输出。4060 空闲时功耗偏高，不需要它时用「集显」更省电。",
-                    GpuMode.Eco => "独显已弹出，整机功耗最低。需要独显时点「混合」，接入一般只需几秒。",
-                    GpuMode.DgpuDirect => "内屏由独显输出，延迟最低。",
-                    _ => "独显状态与内屏显示源不在三种模式之内，点任一模式可归位。",
-                }, Tone.Plain);
-        }
+        GpuModeText.Text = App.Host!.GpuModes.SwitchingTo is { } target
+            ? $"切换中：正在切到{GpuSwitchPlan.Name(target)}"
+            : $"当前：{(detected is { } mode ? GpuSwitchPlan.Name(mode) : "切换中或未知")}";
 
         // ── 屏幕刷新率 ──
         if (_refreshFailure is null)
@@ -427,8 +410,6 @@ public partial class MainWindow : Window
         ChargeText.Text = chargeParts.Count > 0 ? string.Join(" · ", chargeParts) : "写入 BIOS，断电重启后仍有效";
 
         SyncSelections(s, detected);
-        if (!_tierSummaryWritten && App.Host.Tiers.Current is null)
-            SetNote(TierDot, TierSummary, App.Host.Tiers.DescribeCurrent(s, _shownTier), Tone.Plain);
         RenderFan(s);
         // 列出进程的系统调用有时要等独显被移除结束才返回 (见过 160 秒), 所以放在线程池上, 同一时间最多一个在途,
         // 没有新的结果时沿用上一次的。独显弹出或接入的途中不发起查询
@@ -514,40 +495,45 @@ public partial class MainWindow : Window
     private void NoteExternalModeChange(HardwareSnapshot s)
     {
         if (App.Host!.Tiers.ExternalModeChange(s) is { } note)
-        {
             AppendLog(note);
-            SetNote(TierDot, TierSummary, note, Tone.Warn);
-        }
     }
 
     /// <summary>面板与托盘上显示的档位: H-Helper 下发的, 没有下发过时按硬件当前的状态识别。</summary>
     private PerformanceTier? _shownTier;
 
-    /// <summary>显卡切换过程中最近的一条进度说明, 切换进行中显示在显卡模式卡片里。</summary>
-    private string? _gpuProgress;
-    /// <summary>显卡切换没有成功时的原因; 一直显示到下一次点显卡模式。</summary>
-    private string? _gpuFailure;
     /// <summary>刷新率切换没有成功时的原因; 一直显示到下一次点刷新率。</summary>
     private string? _refreshFailure;
 
-    /// <summary>档位说明已经写入过下发结果。此后它归下发结果所有, 不跟着硬件当前状态改写。</summary>
-    private bool _tierSummaryWritten;
+    /// <summary>点了哪一档、哪个刷新率、哪个充电上限: 下发与读数都要等一会儿, 这期间按钮按点的那一项显示。</summary>
+    private PerformanceTier? _pendingTier;
+    private uint? _pendingHz;
+    private int? _pendingCharge;
+    private DateTime _pendingHzUntil;
+    private DateTime _pendingChargeUntil;
 
     private void SyncSelections(HardwareSnapshot s, GpuMode? detected)
     {
+        var host = App.Host!;
         // 固件切换途中的读数还在旧档位与新档位之间, 不拿来识别
-        if (!s.ModeSwitching && !App.Host!.Tiers.Busy)
-            _shownTier = App.Host.Tiers.Detect(s);
+        if (!s.ModeSwitching && !host.Tiers.Busy)
+            _shownTier = host.Tiers.Detect(s);
+        // H-Helper 下发过的档位以它记的为准; 正在下发的按点的那一档显示
+        var shownTier = _pendingTier ?? host.Tiers.Current ?? _shownTier;
         // 切换进行中显示目标: 独显接回之后、内屏切过去之前, 硬件短暂处于混合模式
-        var shownMode = App.Host!.GpuModes.SwitchingTo ?? detected;
+        var shownMode = host.GpuModes.SwitchingTo ?? detected;
         foreach (var card in TierPanel.Children.OfType<ToggleButton>())
-            card.IsChecked = Enum.TryParse<PerformanceTier>(card.Tag as string, out var tier) && _shownTier == tier;
+            card.IsChecked = Enum.TryParse<PerformanceTier>(card.Tag as string, out var tier) && shownTier == tier;
         foreach (var row in ModePanel.Children.OfType<ToggleButton>())
             row.IsChecked = Enum.TryParse<GpuMode>(row.Tag as string, out var mode) && shownMode == mode;
+        if (_pendingHz is { } pendingHz && (s.RefreshHz == pendingHz || DateTime.Now > _pendingHzUntil))
+            _pendingHz = null;
         foreach (var button in RefreshPanel.Children.OfType<ToggleButton>())
-            button.IsChecked = button.Tag is uint hz && s.RefreshHz == hz;
+            button.IsChecked = button.Tag is uint hz && (_pendingHz ?? s.RefreshHz) == hz;
+        if (_pendingCharge is { } pendingCharge && (s.Charge?.Stop == pendingCharge || DateTime.Now > _pendingChargeUntil))
+            _pendingCharge = null;
         foreach (var button in ChargePanel.Children.OfType<ToggleButton>())
-            button.IsChecked = button.Tag is int limit && s.Charge?.Stop == limit;
+            button.IsChecked = button.Tag is string tag && tag.StartsWith("Charge:") && int.TryParse(tag.AsSpan("Charge:".Length), out var limit)
+                && (_pendingCharge ?? s.Charge?.Stop) == limit;
     }
 
     /// <summary>
@@ -562,7 +548,8 @@ public partial class MainWindow : Window
         foreach (var button in FanLevelPanel.Children.OfType<ToggleButton>())
             button.IsChecked = button.Tag as string == (level is null ? "Fan:Auto" : "Fan:" + level);
         _syncingControls = false;
-        FanHint.Text = host.Tiers.DescribeFan(s, _managerProcesses.Length > 0);
+        var fans = s.Fan0Rpm is null && s.Fan1Rpm is null ? "--" : $"{s.Fan0Rpm ?? 0} / {s.Fan1Rpm ?? 0} RPM";
+        FanHint.Text = $"当前：{(level is { } fan ? fan.Name() : "自动")} · 风扇 {fans}";
     }
 
     private async void FanLevel_Click(object sender, RoutedEventArgs e)
@@ -617,29 +604,33 @@ public partial class MainWindow : Window
     public async Task ApplyTierAsync(PerformanceTier tier)
     {
         var host = App.Host!;
-        var result = await host.Tiers.ApplyAsync(tier, _latest?.Battery);
-        if (result.Outcome == Outcome.Skipped)
+        _pendingTier = tier;
+        try
         {
+            var result = await host.Tiers.ApplyAsync(tier, _latest?.Battery);
             AppendLog(result.Message);
-            return;
+            if (result.Outcome == Outcome.Skipped)
+                return;
+            var profile = result.Value ?? host.Tiers.Resolve(tier);
+            // 本档的频率上限已经下发(本档不限制时, 旧的锁定已被解除), 滑条跟着走; 独显不在位时滑条保留下发的目标值
+            _syncingControls = true;
+            ClockSlider.Value = ClockScale.ToPosition(profile.GpuClockMaxMhz);
+            _syncingControls = false;
         }
-        var profile = result.Value ?? host.Tiers.Resolve(tier);
-        // 本档的频率上限已经下发(本档不限制时, 旧的锁定已被解除), 滑条跟着走; 独显不在位时滑条保留下发的目标值
-        _syncingControls = true;
-        ClockSlider.Value = ClockScale.ToPosition(profile.GpuClockMaxMhz);
-        _syncingControls = false;
-        SetNote(TierDot, TierSummary, result.Message, ToneFor(result.Outcome));
-        _tierSummaryWritten = true;
-        if (_latest is { } snapshot)
-            SyncSelections(snapshot, GpuModeService.Detect(snapshot));
+        finally
+        {
+            // 下发结束后以后端记的档位为准; 没做成时它还是原来的那一档
+            _pendingTier = null;
+            if (_latest is { } snapshot)
+                SyncSelections(snapshot, GpuModeService.Detect(snapshot));
+        }
     }
 
     /// <summary>交还给固件管理, 结果写进档位说明; 面板按钮与托盘菜单共用。</summary>
     public async Task RestoreAutomaticAsync()
     {
         var result = await App.Host!.Tiers.RestoreAutomaticAsync();
-        SetNote(TierDot, TierSummary, result.Message, ToneFor(result.Outcome));
-        _tierSummaryWritten = true;
+        AppendLog(result.Message);
         if (_latest is { } current)
             SyncSelections(current, GpuModeService.Detect(current));
     }
@@ -671,7 +662,6 @@ public partial class MainWindow : Window
             AppendLog("上一次显卡切换还在进行, 等它结束后再点");
             return;
         }
-        _gpuFailure = null;
         var plan = host.GpuModes.Plan(mode, _latest);
         if (plan.AlreadyThere)
         {
@@ -691,10 +681,7 @@ public partial class MainWindow : Window
         }
         var result = await host.GpuModes.SwitchAsync(mode, _latest);
         if (!result.Ok)
-        {
-            _gpuFailure = result.Message;
-            SetNote(GpuDot, GpuHint, result.Message, ToneFor(result.Outcome));
-        }
+            AppendLog(result.Message);
     }
 
     // ---- 屏幕刷新率与充电上限 ----
@@ -704,9 +691,12 @@ public partial class MainWindow : Window
         if (sender is not ToggleButton { Tag: uint hz })
             return;
         _refreshFailure = null;
+        _pendingHz = hz;
+        _pendingHzUntil = DateTime.Now.AddSeconds(5);
         var result = await App.Host!.Display.SetRefreshRateAsync(hz);
         if (result.Ok)
             return;
+        _pendingHz = null;
         _refreshFailure = result.Message;
         AppendLog(result.Message);
         SetNote(RefreshDot, PanelText, result.Message, ToneFor(result.Outcome));
@@ -716,9 +706,14 @@ public partial class MainWindow : Window
     {
         if (sender is not ToggleButton { Tag: string tag } || !tag.StartsWith("Charge:") || !int.TryParse(tag.AsSpan("Charge:".Length), out var limit))
             return;
+        _pendingCharge = limit;
+        _pendingChargeUntil = DateTime.Now.AddSeconds(12);
         var result = await App.Host!.Charge.SetLimitAsync(limit);
         if (!result.Ok)
+        {
+            _pendingCharge = null;
             AppendLog(result.Message);
+        }
     }
 
     // ---- 4060 限制 ----

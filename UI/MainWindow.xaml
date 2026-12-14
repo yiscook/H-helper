@@ -113,7 +113,6 @@
               <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
               </Grid.RowDefinitions>
               <Grid Margin="0,0,0,12">
                 <TextBlock Text="性能档位" Style="{StaticResource CardTitle}" />
@@ -133,14 +132,6 @@
                 <ui:TierCard Content="Turbo" Description="HUNTER · 接电源" Tag="Turbo" Click="Tier_Click" Margin="6,0,0,0"
                              ToolTip="固件 HUNTER 模式, 整机与显卡的功耗预算最高, 需要接适配器。屏幕提示: HUNTER 模式已开启" />
               </UniformGrid>
-              <Grid Grid.Row="2" Margin="0,12,0,0">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="Auto" />
-                  <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <Border x:Name="TierDot" Style="{StaticResource Dot}" />
-                <TextBlock Grid.Column="1" x:Name="TierSummary" Style="{StaticResource Note}" Margin="0" Text="正在读取电脑当前的性能状态…" />
-              </Grid>
             </Grid>
           </Border>
 
@@ -150,7 +141,6 @@
               <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
               </Grid.RowDefinitions>
               <Grid Margin="0,0,0,12">
                 <TextBlock Text="显卡模式" Style="{StaticResource CardTitle}" />
@@ -170,14 +160,6 @@
                             ToolTip="内屏走核显, 独显保持可用: 独显随时可被调用, 桌面合成不占独显" />
                 <ui:ModeRow Grid.Row="4" Content="独显直出" Description="内屏走独显 · 延迟最低" Tag="DgpuDirect" Click="GpuMode_Click"
                             ToolTip="内屏由独显输出, 延迟最低。切换由 NVIDIA 驱动完成, 屏幕会黑 1~2 秒、约需 5~10 秒 (独显不在位时再加约 5 秒); 本机没有可用的驱动设置接口时改为操作 NVIDIA App 的界面" />
-              </Grid>
-              <Grid Grid.Row="2" Margin="0,12,0,0">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="Auto" />
-                  <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <Border x:Name="GpuDot" Style="{StaticResource Dot}" />
-                <TextBlock Grid.Column="1" x:Name="GpuHint" Style="{StaticResource Note}" Margin="0" />
               </Grid>
             </Grid>
           </Border>
@@ -214,14 +196,7 @@
                 <TextBlock Text="最静" FontSize="12" Foreground="{DynamicResource Fg3}" HorizontalAlignment="Left" />
                 <TextBlock Text="全速" FontSize="12" Foreground="{DynamicResource Fg3}" HorizontalAlignment="Right" />
               </Grid>
-              <Grid Margin="0,12,0,0">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="Auto" />
-                  <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <Border Style="{StaticResource Dot}" />
-                <TextBlock Grid.Column="1" x:Name="FanHint" Style="{StaticResource Note}" Margin="0" />
-              </Grid>
+              <TextBlock x:Name="FanHint" Style="{StaticResource Note}" Margin="0,12,0,0" />
             </StackPanel>
           </Border>
 

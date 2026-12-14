@@ -417,9 +417,6 @@ public partial class MainWindow : Window
         PowerNote.Visibility = adjustable ? Visibility.Collapsed : Visibility.Visible;
         if (!adjustable)
             PowerText.Text = s.Nvidia is { EnforcedLimitMilliwatts: > 0 } shown ? $"{shown.EnforcedLimitWatts:F0} W" : "--";
-        GpuLockText.Text = s.Nvidia is { } n
-            ? $"P0 固有范围 {n.P0MinClockMhz}~{n.P0MaxClockMhz} MHz · {(n.LockedMaxMhz > 0 ? $"已锁定 {n.LockedMinMhz}~{n.LockedMaxMhz} MHz" : "未锁定")}"
-            : "独显不在位；频率上限会在它重新在位后下发";
 
         // ── 充电上限 ──
         var chargeParts = new List<string>();

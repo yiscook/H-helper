@@ -158,11 +158,11 @@
     <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
     <Setter Property="BorderThickness" Value="0,0,0,1" />
     <Setter Property="Padding" Value="0,4" />
-    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="MinHeight" Value="37" />
   </Style>
   <Style x:Key="OptRowLast" TargetType="Border">
     <Setter Property="Padding" Value="0,4" />
-    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="MinHeight" Value="37" />
   </Style>
   <Style x:Key="Sub" TargetType="TextBlock">
     <Setter Property="FontSize" Value="12" />
@@ -269,7 +269,7 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ui:TierCard">
-          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="6" Padding="14,8">
+          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="6" Padding="14,10">
             <StackPanel HorizontalAlignment="Left" VerticalAlignment="Center">
               <TextBlock x:Name="Name" Text="{TemplateBinding Content}" FontSize="15" FontWeight="SemiBold" Foreground="{TemplateBinding Foreground}" />
               <TextBlock x:Name="Desc" Text="{TemplateBinding Description}" FontSize="12" Foreground="{DynamicResource Fg2}" Margin="0,2,0,0" />

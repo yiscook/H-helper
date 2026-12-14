@@ -107,11 +107,11 @@
         <Grid Margin="16,10,16,10">
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="12" />
+            <RowDefinition Height="15" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="12" />
+            <RowDefinition Height="15" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="12" />
+            <RowDefinition Height="15" />
             <RowDefinition Height="Auto" />
           </Grid.RowDefinitions>
 
@@ -154,11 +154,11 @@
                   <RowDefinition Height="6" />
                   <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <ui:ModeRow Content="集显" Description="弹出独显 · 最省电" Tag="Eco" Click="GpuMode_Click" MinHeight="40"
+                <ui:ModeRow Content="集显" Description="弹出独显 · 最省电" Tag="Eco" Click="GpuMode_Click" MinHeight="42"
                             ToolTip="内屏走核显并弹出独显, 最省电。需要独显时点「混合」, 接入一般只需几秒" />
-                <ui:ModeRow Grid.Row="2" Content="混合" Description="内屏走核显 · 独显可用" Tag="Hybrid" Click="GpuMode_Click" MinHeight="40"
+                <ui:ModeRow Grid.Row="2" Content="混合" Description="内屏走核显 · 独显可用" Tag="Hybrid" Click="GpuMode_Click" MinHeight="42"
                             ToolTip="内屏走核显, 独显保持可用: 独显随时可被调用, 桌面合成不占独显" />
-                <ui:ModeRow Grid.Row="4" Content="独显直出" Description="内屏走独显 · 延迟最低" Tag="DgpuDirect" Click="GpuMode_Click" MinHeight="40"
+                <ui:ModeRow Grid.Row="4" Content="独显直出" Description="内屏走独显 · 延迟最低" Tag="DgpuDirect" Click="GpuMode_Click" MinHeight="42"
                             ToolTip="内屏由独显输出, 延迟最低。切换由 NVIDIA 驱动完成, 屏幕会黑 1~2 秒、约需 5~10 秒 (独显不在位时再加约 5 秒); 本机没有可用的驱动设置接口时改为操作 NVIDIA App 的界面" />
               </Grid>
             </StackPanel>
@@ -253,7 +253,6 @@
                 <Slider Grid.Column="1" x:Name="PowerSlider" Minimum="0" Maximum="115" TickFrequency="5" ValueChanged="PowerSlider_ValueChanged" Visibility="Collapsed" />
                 <TextBlock Grid.Column="2" x:Name="PowerText" Style="{StaticResource MonoStrong}" HorizontalAlignment="Right" Text="--" />
               </Grid>
-              <TextBlock x:Name="GpuLockText" Style="{StaticResource Hint}" />
             </StackPanel>
           </Border>
         </Grid>
@@ -333,7 +332,7 @@
           </Border>
 
           <!-- 性能档位 -->
-          <Border Style="{StaticResource Card}" Margin="0,8,0,0">
+          <Border Style="{StaticResource Card}" Margin="0,12,0,0">
             <StackPanel>
               <TextBlock Text="性能档位" Style="{StaticResource CardTitle}" Margin="0,0,0,2" />
               <Border Style="{StaticResource OptRow}">
@@ -358,7 +357,7 @@
           </Border>
 
           <!-- 显示与充电 -->
-          <Border Style="{StaticResource Card}" Margin="0,8,0,0">
+          <Border Style="{StaticResource Card}" Margin="0,12,0,0">
             <StackPanel>
               <TextBlock Text="显示与充电" Style="{StaticResource CardTitle}" Margin="0,0,0,2" />
               <Border Style="{StaticResource OptRow}">
@@ -405,7 +404,7 @@
           </Border>
 
           <!-- 外观与权限 -->
-          <Border Style="{StaticResource Card}" Margin="0,8,0,0">
+          <Border Style="{StaticResource Card}" Margin="0,12,0,0">
             <StackPanel>
               <TextBlock Text="外观与权限" Style="{StaticResource CardTitle}" Margin="0,0,0,2" />
               <Border Style="{StaticResource OptRow}">
